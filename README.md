@@ -5,10 +5,30 @@ From the repository root, create the config directory and preview the links:
 ```sh
 mkdir -p "$HOME/.config"
 stow --simulate --verbose -t "$HOME" alacritty ghostty nono nvim opencode terminal tmux
+stow --simulate --verbose --no-folding -t "$HOME" pi agents
 ```
 
 Creating `~/.config` first prevents Stow from folding it into a single symlink. Back up or move any existing conflicting files instead of overwriting them, then install:
 
 ```sh
 stow -t "$HOME" alacritty ghostty nono nvim opencode terminal tmux
+stow --no-folding -t "$HOME" pi agents
 ```
+
+## Shared agents and skills
+
+Edit profiles in [`agents/.agents/subagents/`](agents/.agents/subagents/). The `agents` package installs them under `~/.agents/subagents/` alongside `~/.agents/skills/`. The `pi` package keeps Pi's instructions, settings, models, prompts and extension configuration under `~/.pi/agent/`. Install `pi` and `agents` together using `--no-folding` so credentials and session files stay in your home, not this checkout. Don't use `--adopt`.
+
+| Profile | Used by | When to use it |
+| --- | --- | --- |
+| `scout` | Pi | Locate code, trace dependencies and identify existing tests without executing anything. |
+| `worker` | Pi and OpenCode | Implement a scoped change, including tests and documentation. |
+| `debug` | Pi | Reproduce a failure, measure behavior or run authorized checks. Fix only on request. |
+| `reviewer` | Pi | Independently assess a plan or patch for correctness, regressions and coverage gaps. |
+| `security` | Pi and OpenCode | Assess trust boundaries and security risks read-only; recommend mitigations. |
+
+OpenCode links to the shared files and uses their model defaults. Pi discovers profiles with a `name` field and applies `subagents.agentOverrides` in `settings.json` for its own models and tool lists. The Pi worker has no shell; the OpenCode worker can run authorized checks. The coordinator owns planning, design decisions and final acceptance.
+
+When migrating, back up any old copies of these profiles in `~/.pi/agent/agents/` and any standalone OpenCode `coding.md` outside the discovery directories to avoid duplicates. Don't move unrelated profiles.
+
+Sign in to OpenAI with `/login` in Pi. For Numes, supply `NUMES_API_KEY` through your environment, never as a literal in `models.json`. Keep `auth.json`, MCP configuration, skill-manager state and backups local. Check `settings.json` before committing: Pi can write a device ID and changelog state back through the link.

@@ -1,0 +1,6 @@
+^/\.gitignore$
+^/\.pi/(?!agent(?:/|$)).*
+^/\.pi/agent/(?!AGENTS\.md$|settings\.json$|models\.json$|(?:prompts|extensions)(?:/|$)).*
+^/\.pi/agent/prompts/(?![^/]+\.md$).*
+^/\.pi/agent/extensions/(?!subagent(?:/|$)).*
+^/\.pi/agent/extensions/subagent/(?!config\.json$).*

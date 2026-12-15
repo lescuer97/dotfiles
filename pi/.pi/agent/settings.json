@@ -1,0 +1,43 @@
+{
+  "packages": [
+    {
+      "source": "npm:pi-subagents@0.90.0",
+      "prompts": [],
+      "skills": ["!council-mode"]
+    }
+  ],
+  "defaultProvider": "openai",
+  "defaultModel": "gpt-6.3-astra",
+  "subagents": {
+    "disableBuiltins": true,
+    "defaultExtensions": [],
+    "defaultInheritGlobalContext": false,
+    "agentOverrides": {
+      "worker": {
+        "model": "openai/gpt-6.1-sol",
+        "tools": ["read", "write", "edit", "grep", "find", "ls"]
+      },
+      "security": {
+        "model": "numes/dealignai/deepseek-v4.1-flash-uncensored-fp8",
+        "tools": ["read", "grep", "find", "ls"]
+      }
+    },
+    "modelScope": {
+      "enforce": true,
+      "strict": true,
+      "allow": [
+        "openai/gpt-6-luna",
+        "openai/gpt-6.3-astra",
+        "openai/gpt-6.1-sol",
+        "numes/dealignai/deepseek-v4.1-flash-uncensored-fp8"
+      ],
+      "agents": {
+        "scout": { "allow": ["openai/gpt-6-luna"] },
+        "worker": { "allow": ["openai/gpt-6.1-sol"] },
+        "debug": { "allow": ["openai/gpt-6.1-sol"] },
+        "reviewer": { "allow": ["openai/gpt-6.3-astra"] },
+        "security": { "allow": ["numes/dealignai/deepseek-v4.1-flash-uncensored-fp8"] }
+      }
+    }
+  }
+}

@@ -1,0 +1,17 @@
+# Keep skill-manager state and local credentials out of Git.
+/.agents/*
+!/.agents/skills/
+!/.agents/subagents/
+/.agents/subagents/*
+!/.agents/subagents/*.md
+.env*
+*.pem
+*.key
+*.p12
+*.pfx
+auth.json
+credentials.json
+node_modules/
+__pycache__/
+*.pyc
+.DS_Store
