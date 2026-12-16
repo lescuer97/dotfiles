@@ -17,6 +17,12 @@ Write one file at `.scratch/<feature-slug>/README.md` in the project root. Use a
 - Number tasks consecutively across the entire plan, never restarting per package. Put prerequisites first and cite direct blockers by task ID, even across packages. Omit the blocker line when none exist.
 - When revising, read the existing plan first. Preserve task and package IDs, completion marks and user notes. Give new tasks the next unused number, even when inserting them earlier. Don't overwrite an unrelated plan.
 
+## Execution format
+
+Use the exact heading, checkbox and field syntax below. Keep each task title, `Blocked by` list and `Done when` check on one line each. Put shared requirements in the introduction, and ownership or package constraints between the `## WPn — Title` heading and its first task. Use ordinary `##` headings for supplementary notes outside packages. Do not put free-form prose between tasks.
+
+Each specialist receives shared context, its package description and its own task, not the entire plan. Include essential contracts directly; uncommitted files are absent from new worktrees. Express dependencies with task IDs, not just prose. Cross-package blockers require reviewed, explicitly approved local integration before dependent worktrees can start. Notes never authorize commits, merges or publication.
+
 ## Example README
 
 ```markdown

@@ -1,0 +1,24 @@
+{
+  "name": "personal-pi-orchestrator",
+  "private": true,
+  "type": "module",
+  "pi": { "extensions": ["./index.ts"] },
+  "peerDependencies": { "@earendil-works/pi-ai": "*" },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "preview": "node preview.ts",
+    "typecheck": "tsc --noEmit --strict --skipLibCheck --module nodenext --target es2023 --allowImportingTsExtensions *.ts",
+    "test": "node --test --test-timeout=40000 *.test.ts"
+  },
+  "dependencies": {
+    "@earendil-works/chord": "1.10.0",
+    "@earendil-works/pi-durable": "1.10.0",
+    "@earendil-works/pi-schema": "1.10.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "5.9.3"
+  }
+}

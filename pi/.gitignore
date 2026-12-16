@@ -10,6 +10,11 @@
 /.pi/agent/prompts/*
 !/.pi/agent/prompts/*.md
 /.pi/agent/extensions/*
+!/.pi/agent/extensions/orchestrator/
+/.pi/agent/extensions/orchestrator/*
+!/.pi/agent/extensions/orchestrator/*.ts
+!/.pi/agent/extensions/orchestrator/package.json
+!/.pi/agent/extensions/orchestrator/package-lock.json
 !/.pi/agent/extensions/subagent/
 /.pi/agent/extensions/subagent/*
 !/.pi/agent/extensions/subagent/config.json
