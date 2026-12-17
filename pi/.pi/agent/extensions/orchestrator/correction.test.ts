@@ -126,6 +126,12 @@ test('a same-package conflict gets independent diagnosis, a scoped repair and fr
   const pass = (check: string) => respond('debug', {check, passed:true, evidence:'fixture passed'})
   await c.start()
   await respond('worker', {implemented:true, summary:'saved for owner'})
+  const before = calls.length
+  await respond('debug', {check:'Owner scope persists', passed:false, category:'permission', need:'network', evidence:'Remote fixtures unavailable'})
+  assert.equal(calls.length, before)
+  const blocker = (await c.inspect()).attempts.at(-1)!
+  await c.steerBlocked(blocker.requestId, {instructions:'Use offline fixtures only'}, true)
+  assert.match(calls.at(-1)!.task, /T1 operator-approved verification exception: "Use offline fixtures only"/)
   await pass('Owner scope persists')
   assert.match(calls.at(-1)!.task, /T1 \[verified\]/)
   await respond('worker', {implemented:false, category:'changes-requested', summary:'T1 key omits lookup ID'})
@@ -144,6 +150,8 @@ test('a same-package conflict gets independent diagnosis, a scoped repair and fr
   assert.ok(state.corrections?.[0].retired.some(a => a.task === 'T1' && a.state === 'verified'))
   assert.ok(!state.attempts.some(a => a.state === 'verified'))
   assert.match(calls.at(-1)!.task, /^T1 /m)
+  assert.match(calls.at(-1)!.task, /T1 operator-approved verification exception: "Use offline fixtures only"/)
+  assert.doesNotMatch(calls.at(-1)!.task, /T2 operator-approved/)
   await pass('Owner scope persists')
   assert.match(calls.at(-1)!.task, /^T2 /m)
   await pass('Reopen saved filters')

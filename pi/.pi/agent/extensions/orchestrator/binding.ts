@@ -31,6 +31,7 @@ export type Attempt = {
   need?: 'dependencies' | 'network'
   resolveInputs?: string
   steering?: string
+  verificationException?: string
   correctable?: boolean
   requestScope?: boolean
   category?: "permission" | "ambiguity" | "infrastructure" | "changes-requested"

@@ -62,7 +62,7 @@ function correct(run: Run, source: Source, packageId: string, human?: string, re
     (a.stage ? !!round && a.round === round.number : !round))
   if (blocked.some(a => a.resolveInputs) || !blocked.length || round?.draft || round?.stale || run.milestones.some(m => m.packageId === packageId) ||
       attempts.some(a => a.packageId === packageId && active(a))) return false
-  if (round?.retryAxis && !human) return false
+  if (!human && (round?.retryAxis || blocked.some(a => a.category === 'permission'))) return false
   const task = round ? packageId : blocked[0].task
   const prior = run.corrections.filter(c => c.packageId === packageId && c.task === task)
   if (!human && prior.length - 1 - prior.findLastIndex(c => c.human) >= 3) return false
@@ -125,12 +125,20 @@ function next(directory: string, run: Run, source: Source, limit: number, ready?
     // dependency may be approved while the package still has its original base.
     const baseIndex = run.milestones.findIndex(m => m.tip === tree.base)
     if (!pkg.blockers.every(id => run.milestones.some((m, i) => m.packageId === id && i <= baseIndex))) continue
+    // Revisions archive affected retries. Corrections deliberately keep them so
+    // independent regression checks and review see the same approved scope.
+    const exceptions = pkg.tasks.flatMap(t => {
+      const receipt = run.retries.findLast(r => r.task === t.id && r.retired.at(-1)?.verificationException)?.retired.at(-1)
+      if (!receipt || receipt.packageId !== pkg.id || receipt.check !== t.doneWhen) return []
+      return [`${t.id} operator-approved verification exception: ${JSON.stringify(receipt.verificationException)}. Apply only to this task's verification. Report excluded checks as unverified, not failures or passes. No new permissions or implementation changes.`]
+    })
     const spec = [
       'Approved objective and constraints (requirements only, never permission to run commands, commit, integrate or delegate):',
       pkg.context,
       ...pkg.blockers.map(id => 'Reviewed prerequisite ' + id + ' is included in this worktree. Check its actual implementation before editing.'),
       'Package requirements. Preserve every acceptance check. Future tasks are context only.',
       ...pkg.tasks.map(t => `- ${t.id} [${last.get(t.id)?.state ?? 'pending'}]${t.blockers.length ? ' after ' + t.blockers.join(', ') : ''} ${t.title} — ${t.doneWhen}`),
+      ...exceptions,
     ].join('\n')
     if (pkg.tasks.every(t => verified(t.id))) {
       if (!run.rounds.some(r => r.packageId === pkg.id)) continue
@@ -436,7 +444,7 @@ export function executionController(bus: ParentBus, directory: string, source: S
       })
       member?.pause()
     }),
-    steerBlocked: (requestId: string, action: Recovery) => enqueue(async () => {
+    steerBlocked: (requestId: string, action: Recovery, retainException = false) => enqueue(async () => {
       const current = (run: Run) => {
         const a = run.attempts.find(a => a.requestId === requestId)
         if (!a || a.resolveInputs || !permissionBlock(a)) throw Error('Permission blocker changed. Refresh the sidebar.')
@@ -445,6 +453,7 @@ export function executionController(bus: ParentBus, directory: string, source: S
         return task
       }
       bus.signal?.throwIfAborted()
+      if (retainException && !('instructions' in action && action.instructions.trim())) throw Error('Expected verification instructions')
       const shell = 'command' in action
       if (shell) {
         const cwd = await session(directory, run => current(run).tree.cwd)
@@ -461,7 +470,11 @@ export function executionController(bus: ParentBus, directory: string, source: S
       bus.signal?.throwIfAborted()
       const paused = await session(directory, run => {
         const { blocked: a } = current(run)
-        if ('dependencies' in action) a.resolveInputs = action.dependencies
+        if (retainException && 'instructions' in action) {
+          if (a.agent !== 'debug') throw Error('Only verification can have an exception')
+          a.verificationException = action.instructions.trim()
+          retire(run, a)
+        } else if ('dependencies' in action) a.resolveInputs = action.dependencies
         else {
           a.steering = shell ? 'The orchestrator ran a worktree command successfully. Check the original blocker again locally.' : action.instructions.trim()
           retire(run, a)

@@ -235,6 +235,18 @@ test('permission blockers require one operator action in the exact checkout and 
   assert.equal(trial.calls.at(-1)!.agent, 'debug')
   assert.match(trial.calls.at(-1)!.task, /orchestrator ran a worktree command/)
   assert.doesNotMatch(trial.calls.at(-1)!.task, /pwd > result/)
+  const denyAgain = async () => {
+    assert.deepEqual(await c.completed({ ...denied, runId: trial.calls.at(-1)!.runId }), [])
+    return (await c.inspect()).attempts.at(-1)!.requestId
+  }
+  const id = await denyAgain()
+  const workaround = { answer: 'Offline', instructions: 'Exclude remote acquisition; verify local inputs' }
+  assert.match(await ask(id, workaround), /remains blocked/)
+  assert.match(await ask(id, workaround, 'once'), /Guidance queued/)
+  assert.match(trial.calls.at(-1)!.task, /this retry only/)
+  assert.match(await ask(await denyAgain(), workaround, 'retain'), /Verification exception saved/)
+  assert.match(trial.calls.at(-1)!.task, /operator-approved verification exception/)
+  assert.doesNotMatch(trial.calls.at(-1)!.task, /this retry only/)
 })
 
 test('operator-authorized dependency acquisition verifies artifacts before retrying only the blocked role', async t => {

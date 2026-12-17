@@ -184,6 +184,18 @@ export async function messageRun(run: Run, action: string, message: string, ctx?
     ctx && target && tree ? {
       acquire, task: target.task, agent: target.agent,
       async apply(decision, explanation) {
+        let retainException = false
+        if (target.agent === 'debug' && 'instructions' in decision) {
+          const details = [target.check, '', decision.instructions, '',
+            'Keeping an exception changes verification scope for this task, including regression checks and review. It grants no permissions. Revise the task to reset it.']
+          const chosen = await show(ctx, [
+            { id: 'back', action: 'back', label: 'Leave blocked', details },
+            { id: 'once', action: 'once', label: 'Retry once · ' + target.task, details },
+            { id: 'retain', action: 'retain', label: 'Approve verification exception · ' + target.task, details },
+          ], {})
+          if (chosen.action !== 'once' && chosen.action !== 'retain') return 'The task remains blocked.'
+          retainException = chosen.action === 'retain'
+        }
         if ('command' in decision) {
           const details = [explanation, '', clean(tree.cwd), '', decision.command,
             '', 'Runs once with local shell permissions, then retries ' + target.agent + '.']
@@ -194,13 +206,13 @@ export async function messageRun(run: Run, action: string, message: string, ctx?
           if (chosen.action !== 'run') return 'No command run. The task remains blocked.'
         }
         if (!ctx.isProjectTrusted()) throw Error('A trusted project is required.')
-        const paused = await run.controller.steerBlocked(target.requestId, decision)
+        const paused = await run.controller.steerBlocked(target.requestId, decision, retainException)
         if ('dependencies' in decision) {
           const status = paused ? 'Queued dependency resolver. Choose Resume.' : 'Dependency resolver requested.'
           return status + ' ' + target.packageId + ' · ' + target.task + ' · ' + tree.cwd +
             '\nAfter verification the coordinator retries ' + target.agent + ' automatically.'
         }
-        const result = 'command' in decision ? 'Command succeeded.' : 'Guidance queued.'
+        const result = retainException ? 'Verification exception saved.' : 'command' in decision ? 'Command succeeded.' : 'Guidance queued.'
         if (paused) return result + ' Plan paused. Choose Resume to retry ' + target.agent + '.'
         return result + ' ' + target.agent + ' retry requested for ' + target.task + '.'
       },
