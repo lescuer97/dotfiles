@@ -18,7 +18,7 @@ export async function exerciseReview(directory: string, source: Source, tree: Wo
     const launch = launchFor(runId)
     assert.ok(launch.task.includes(`Stage: ${stage};`))
     const digest = launch.task.match(/snapshot: ([a-f0-9]{64})/)![1]
-    const draft = stage === 'draft' ? { commits: ['Save notification preferences'], description: 'Remember the notification settings chosen by each user.' } : undefined
+    const draft = stage === 'draft' ? { commits: ['Save notification preferences'], paths: [['preferences.txt']], description: 'Remember the notification settings chosen by each user.' } : undefined
     return c.completed({ ...event, runId, review: { digest, passed, complete: true, evidence: `checked ${stage}`, draft } })
   }
   const [worker] = await c.start()
@@ -42,17 +42,16 @@ export async function exerciseReview(directory: string, source: Source, tree: Wo
   assert.deepEqual(await finish(standards, 'standards'), [])
   const [security] = await finish(spec, 'spec')
   assert.equal(launchFor(security).agent, 'security')
-  await assert.rejects(c.draft('WP3'), /No approved/)
+  await assert.rejects(c.proposal('WP3'), /Wait for package specialists to exit/)
   const [draft] = await finish(security, 'security')
   await finish(draft, 'draft')
-  const proposal = await c.draft('WP3')
-  assert.equal(proposal.approvalRequired, true)
-  assert.deepEqual(proposal.commits, ['Save notification preferences'])
-  assert.match(proposal.description, /checked security/)
+  const proposal = await c.proposal('WP3')
+  assert.deepEqual(proposal.groups.map(group => group.title), ['Save notification preferences'])
+  assert.match(proposal.draft.description, /checked security/)
   assert.equal(git('status', '--porcelain'), '?? preferences.txt\n')
   assert.equal(git('rev-parse', 'HEAD').trim(), tree.base)
   writeFileSync(path, 'changed after approval')
-  await assert.rejects(c.draft('WP3'))
+  await assert.rejects(c.proposal('WP3'))
   const [second] = await c.review('WP3', ['preferences.txt'], false)
   const [recheck] = await finish(second, 'simplify')
   const [standards2, spec2] = await finish(recheck, 'final')
@@ -60,9 +59,22 @@ export async function exerciseReview(directory: string, source: Source, tree: Wo
   await c.completed({ ...event, runId: spec2 }) // successful process, missing review evidence
   await finish(standards2, 'standards')
   assert.equal(calls.length, count, 'missing spec review must block security')
-  await assert.rejects(c.draft('WP3'), /No approved/)
+  await assert.rejects(c.proposal('WP3'), /No approved/)
+  const failed = (await c.inspect()).attempts.find(a => a.runId === spec2)!
+  await c.reviewStep(failed.requestId)
+  assert.ok((await c.inspect()).paused)
+  await assert.rejects(c.reviewStep(failed.requestId))
+  const [again] = await c.resume()
+  const [security2] = await finish(again, 'spec')
+  await finish(security2, 'security', false)
+  const step = (await c.inspect()).attempts.find(a => a.runId === security2)!
+  await assert.rejects(c.reviewStep(step.requestId, ' '))
+  await c.reviewStep(step.requestId, 'Manual inspection')
+  const [draft2] = await c.resume()
+  await finish(draft2, 'draft')
+  assert.match((await c.proposal('WP3')).draft.description, /security: SKIPPED by operator: Manual inspection/)
   const [third] = await review()
   await finish(third, 'simplify', false)
   await assert.rejects(review(), /Three review rounds/)
-  await assert.rejects(c.draft('WP3'), /No approved/)
+  await assert.rejects(c.proposal('WP3'), /No approved/)
 }

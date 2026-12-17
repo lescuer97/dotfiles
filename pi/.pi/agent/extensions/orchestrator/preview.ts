@@ -1,13 +1,12 @@
 import { resolve } from 'node:path'
-import { baseOf, git, reviewPlan } from './binding.ts'
+import { git, reviewPlan } from './binding.ts'
 
 try {
   const path = process.argv[2]
-  if (!path) throw Error('Usage: node preview.ts <plan README.md> [integration-branch]')
+  if (!path || process.argv.length !== 3) throw Error('Usage: node preview.ts <plan README.md>')
   const cwd = git(process.cwd(), 'rev-parse', '--show-toplevel')
-  const plan = reviewPlan({ cwd, path: resolve(path), integrationBranch: process.argv[3] })
-  const base = baseOf(plan)
-  console.log(`Checkout: ${plan.cwd}\nPlan: ${plan.path}\nFingerprint: ${plan.fingerprint}\nIntegration base: ${plan.target} (${base})`)
+  const plan = reviewPlan({ cwd, path: resolve(path) })
+  console.log(`Checkout: ${plan.cwd}\nPlan: ${plan.path}\nFingerprint: ${plan.fingerprint}\nIntegration base: ${plan.target} (${plan.head})`)
   for (const pkg of plan.packages) {
     const status = pkg.blockers.length ? `after integration of ${pkg.blockers.join(', ')}` : 'can start'
     console.log(`${pkg.id} — ${pkg.title} (${status})`)

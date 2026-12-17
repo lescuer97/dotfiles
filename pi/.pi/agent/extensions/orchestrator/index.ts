@@ -3,7 +3,8 @@ import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { baseOf, bindPlan, git, integrationBase, reviewPlan, type Source } from './binding.ts'
+import { ensureIntegration } from './integration.ts'
+import { bindPlan, git, integrationBase, reviewPlan, type Source } from './binding.ts'
 import { executionController } from './scheduler.ts'
 import { call, object, type ParentBus } from './rpc.ts'
 import { checkWorkspace } from './worktrees.ts'
@@ -94,8 +95,8 @@ async function open(pi: Host, ctx: Context, source: Source, fingerprint: string)
     if (action === 'inspect') return inspect(id)
     if (action === 'pause' && !id) { await controller.pause(); return inspect() }
     if (action === 'draft' && id) {
-      const draft = await controller.draft(id)
-      return notify(`Draft only · ${draft.branch}\n${draft.commits.join('\n')}\n\n${draft.description}`)
+      const { draft, groups } = await controller.proposal(id)
+      return notify(`Draft only · ${draft.branch}\n${groups.map(g => g.title).join('\n')}\n\n${draft.description}`)
     }
     if (reviewPlan(source).fingerprint !== fingerprint) throw Error('Checkout or plan changed; reconcile first')
     if (action === 'milestone' && id) {
@@ -120,6 +121,7 @@ async function open(pi: Host, ctx: Context, source: Source, fingerprint: string)
       const base = integrationBase(plan, (await controller.inspect()).milestones)
       if (await ctx.ui.confirm(`Create or reuse ${id}?`, clean(`Local Git branch and worktree from ${base}. No agent launch.`))) {
         stop.signal.throwIfAborted()
+        ensureIntegration(directory, source)
         await controller.provision(id, base)
         await inspect(id)
       }
@@ -172,7 +174,7 @@ export default function orchestrator(pi: Host) {
     if (!path || extra) throw Error('Usage: /execute <README.md> [integration-branch]')
     const source = { cwd: git(ctx.cwd, 'rev-parse', '--show-toplevel'), path: resolve(ctx.cwd, path), integrationBranch }
     const plan = reviewPlan(source)
-    const lines = [plan.cwd, plan.path, `${plan.target} at ${baseOf(plan)}`, ...plan.packages.flatMap(p => [
+    const lines = [plan.cwd, plan.path, `${plan.target} at ${plan.head}`, ...plan.packages.flatMap(p => [
       `${p.id} ${p.title}${p.blockers.length ? ` after ${p.blockers.join(', ')}` : ''}`,
       ...p.tasks.map(t => `  ${t.id} ${t.title} · ${t.doneWhen}`),
     ])]

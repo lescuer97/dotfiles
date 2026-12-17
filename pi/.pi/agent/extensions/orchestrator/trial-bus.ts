@@ -15,6 +15,11 @@ export function trialBus() {
       assert.equal(channel, 'subagents:rpc:v1:request')
       const { method, requestId, params } = value as Request & { requestId: string }
       methods.push(method)
+      if (method === 'spawn' && trial.full) {
+        listeners.get(`subagents:rpc:v1:reply:${requestId}`)!({ version: 1, requestId, success: false,
+          error: { code: 'execution_failed', message: 'Active async run capacity exhausted: 2/2 used.' } })
+        return
+      }
       const job = method === 'spawn'
         ? { ...params, runId: randomUUID(), toolCallId: `rpc-spawn-${requestId}` }
         : calls.find(c => c.runId === params.id || c.toolCallId === params.id)
@@ -29,6 +34,6 @@ export function trialBus() {
       listeners.get(`subagents:rpc:v1:reply:${requestId}`)!({ version: 1, requestId, success: true, data: { details } })
     },
   }
-  const trial = { bus, calls, methods, listeners, loseReply: false, observed: false, ambiguous: false }
+  const trial = { bus, calls, methods, listeners, full: false, loseReply: false, observed: false, ambiguous: false }
   return trial
 }
