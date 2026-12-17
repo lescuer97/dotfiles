@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { existsSync, writeFileSync } from 'node:fs'
+import { connect, Server } from 'node:net'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { reviewPlan } from './binding.ts'
+import type { Context, Host } from './host.ts'
+import { Pool } from './pool.ts'
+import { open } from './run.ts'
+import { testCheckout } from './test-fixture.ts'
+
+async function probe(path: string) {
+  const client = connect(path)
+  try {
+    await once(client, 'connect', { signal: AbortSignal.timeout(2000) })
+  } finally {
+    client.destroy()
+  }
+}
+
+test('two attached plans accept independent local connections and clean up', async t => {
+  const { temp, cwd } = testCheckout(t)
+  const pool = new Pool()
+  const pi: Pick<Host, 'events'> = { events: { on: () => () => {}, emit: () => assert.fail('Unexpected agent request') } }
+  const ctx = { cwd } as Context
+  async function attach(name: string) {
+    const source = { cwd, path: name + '.md' }
+    writeFileSync(join(cwd, source.path), '# Plan ' + name + '\n## WP1 — Search\n- [ ] T1 — Find records\n  - Done when: A record appears\n')
+    const run = await open(pi, ctx, source, join(temp, name), pool, reviewPlan(source).fingerprint, () => {})
+    t.diagnostic(name + ' ready ' + run.socketPath)
+    return run
+  }
+  const listen = t.mock.method(Server.prototype, 'listen')
+  const a = await attach('A')
+  let b: Awaited<ReturnType<typeof open>> | undefined
+  try {
+    b = await attach('B')
+    assert.notEqual(a.orchestratorId, b.orchestratorId)
+    assert.notEqual(a.socketPath, b.socketPath)
+    let subscribed = false
+    pi.events.on = () => {
+      if (subscribed) throw Error('subscription failed')
+      subscribed = true
+      return () => { subscribed = false }
+    }
+    await assert.rejects(attach('failed'), /subscription failed/)
+    assert.equal(subscribed, false)
+    const failedPath = String(listen.mock.calls.at(-1)!.arguments[0])
+    assert.equal(existsSync(failedPath), false)
+    await probe(a.socketPath)
+    await probe(b.socketPath)
+    t.diagnostic('A and B connected')
+    await Promise.all([a.close(), a.close()])
+    assert.equal(existsSync(a.socketPath), false)
+    await assert.rejects(probe(a.socketPath), { code: 'ENOENT' })
+    await probe(b.socketPath)
+    t.diagnostic('A closed, B reconnected')
+  } finally {
+    await Promise.all([a.close(), b?.close()])
+  }
+  assert.equal(existsSync(b.socketPath), false)
+  t.diagnostic('B closed, both endpoints removed')
+})
