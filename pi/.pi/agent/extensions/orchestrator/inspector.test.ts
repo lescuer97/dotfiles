@@ -1,0 +1,28 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { inspectAgent } from './inspector.ts'
+import type { ParentBus } from './rpc.ts'
+
+test('targets the exact agent and rejects missing or mismatched identities', async () => {
+  const events = new EventEmitter()
+  let runId = '00000000-0000-0000-0000-000000000001'
+  let header = runId
+  const bus: ParentBus = {
+    on(channel, fn) { events.on(channel, fn); return () => events.off(channel, fn) },
+    emit(_, value) {
+      const { requestId, params } = value as { requestId: string; params: { id: string; view?: string } }
+      assert.equal(params.id, '00000000-0000-0000-0000-000000000001')
+      const data = params.view
+        ? { details: { mode: 'single' }, text: 'Run: ' + header + '\nread file\x1b' }
+        : { details: { mode: 'single', runId }, text: 'Running' }
+      events.emit('subagents:rpc:v1:reply:' + requestId, { version: 1, requestId, success: true, data })
+    },
+  }
+  assert.deepEqual(await inspectAgent(bus, runId), ['Running', '', 'Recent activity', 'read file?'])
+  header = '00000000-0000-0000-0000-0000000000011'
+  assert.match((await inspectAgent(bus, runId)).join(' '), /unavailable/)
+  runId = 'other'
+  await assert.rejects(inspectAgent(bus, '00000000-0000-0000-0000-000000000001'), /did not match/)
+  assert.equal(events.eventNames().length, 0)
+})
