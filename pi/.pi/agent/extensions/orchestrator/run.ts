@@ -1,3 +1,4 @@
+import { listenSocket } from './socket.ts'
 import { randomUUID } from 'node:crypto'
 import { active, bindPlan, integrationBase, reviewPlan, type Source } from './binding.ts'
 import { clean, type Host, type Context } from './host.ts'
@@ -11,7 +12,7 @@ import { repair } from './repair.ts'
 import { reviewPaths } from './review.ts'
 
 export async function open(
-  pi: Host,
+  pi: Pick<Host, 'events'>,
   ctx: Context,
   source: Source,
   directory: string,
@@ -72,14 +73,27 @@ export async function open(
       .then(updated => { if (updated) changed() })
       .catch((error) => notify(String(error), 'error'))
   }
-  const off = [
-    pi.events.on('subagent:async-complete', (e) => receive(e, true)),
-    pi.events.on('subagent:process-terminal', (e) => receive(e, false)),
-  ]
-  async function close() {
-    if (stop.signal.aborted) return
+  const orchestratorId = randomUUID()
+  const socket = await listenSocket(undefined, error => notify(clean(String(error)), 'error'))
+  const off: Array<() => void> = []
+  async function detach() {
     stop.abort()
-    off.forEach((unsubscribe) => unsubscribe())
+    try {
+      for (const unsubscribe of off) unsubscribe()
+    } finally {
+      await socket.close()
+    }
+  }
+  try {
+    off.push(pi.events.on('subagent:async-complete', e => receive(e, true)))
+    off.push(pi.events.on('subagent:process-terminal', e => receive(e, false)))
+  } catch (error) {
+    await detach()
+    throw error
+  }
+  let closing: Promise<void> | undefined
+  async function shutdown() {
+    await detach()
     await controller.inspect()
   }
   async function command(args: string) {
@@ -121,7 +135,9 @@ export async function open(
     started = true
   }
   return {
-    close,
+    orchestratorId,
+    socketPath: socket.path,
+    close: () => closing ??= shutdown(),
     command,
     controller,
     bus,

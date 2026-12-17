@@ -55,7 +55,7 @@ function coordinator(pi: Host, host: Context) {
   }
   const pool = new Pool(slots)
   const runs = new Map<string, Run>()
-  const attaching = new Set<string>()
+  const attaching = new Map<string, Promise<Run>>()
   const errors = new Map<string, string>()
   const draftAt = (key: string) => project.discover().find(s => project.location(s) === key)
   let invalidRegistration = false
@@ -102,12 +102,14 @@ function coordinator(pi: Host, host: Context) {
   const driver = connect(project.directory, remote)
   async function attach(source: Source, fingerprint: string) {
     const key = project.location(source)
+    if (closed || !driver.owner) throw Error('Coordinator unavailable')
     const existing = runs.get(key)
     if (existing) return existing
     if (attaching.has(key)) throw Error('Coordinator already opening')
-    attaching.add(key)
+    const opening = open(pi, ctx, source, key, pool, fingerprint, changed)
+    attaching.set(key, opening)
     try {
-      const run = await open(pi, ctx, source, key, pool, fingerprint, changed)
+      const run = await opening
       if (closed) {
         await run.close()
         throw Error('Session closed')
@@ -445,7 +447,11 @@ function coordinator(pi: Host, host: Context) {
     async close() {
       closed = true
       try {
-        await Promise.allSettled([...runs.values()].map((run) => run.close()))
+        // An attachment still binding its socket must close before we release the lease.
+        await Promise.allSettled([
+          ...[...runs.values()].map(run => run.close()),
+          ...[...attaching.values()].map(opening => opening.then(run => run.close())),
+        ])
       } finally {
         driver.close()
         await reader.close()

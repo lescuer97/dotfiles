@@ -28,8 +28,8 @@ export async function retire(directory: string, source: Source, bus: ParentBus, 
     state = await (run ? run.controller.inspect() : inspectExecution(directory))
     await stopAgents(run?.bus ?? bus, state)
     check()
-    await run?.close()
   }
+  await run?.close()
   const backup = remove ? join(dirname(source.path), '.cancelled-' + randomUUID() + '.md') : undefined
   check()
   writeFileSync(join(directory, 'cancelled.json'), JSON.stringify({source, backup}), {flag:'wx', mode:0o600})

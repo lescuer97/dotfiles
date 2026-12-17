@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { testCheckout } from './test-fixture.ts'
+import { Server } from 'node:net'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { TUI, TuiMouseEvent } from '@earendil-works/pi-tui'
@@ -169,6 +170,7 @@ test('sidebar discovers, cancels, provisions and restores a plan without launchi
   } finally {
     await first.close()
   }
+  const listen = t.mock.method(Server.prototype, 'listen')
   const ready = session()
   try {
     await ready.start()
@@ -188,9 +190,18 @@ test('sidebar discovers, cancels, provisions and restores a plan without launchi
     assert.equal(trees(), 3)
     assert.equal(project.registered().length, 1)
     assert.match(screens.at(-1)!, /Find records/)
+    assert.equal(listen.mock.callCount(), 1)
+    const observer = session()
+    try {
+      await observer.start()
+      assert.equal(listen.mock.callCount(), 1)
+    } finally {
+      await observer.close()
+    }
   } finally {
     await ready.close()
   }
+  assert.equal(existsSync(String(listen.mock.calls[0].arguments[0])), false)
   const restored = session()
   try {
     await restored.start()
