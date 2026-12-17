@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -79,6 +80,56 @@ class SnapshotTests(unittest.TestCase):
         self.file.write_text('fixed\n')
         self.run_helper('--check', out, fail=True)
         self.run_helper('--local', '--include', '../other', fail=True)
+
+    def test_binary_manifest(self):
+        previous = b'before\0'
+        current = b'after\0'
+        for name in ['remove', 'modify']:
+            (self.repo / name).write_bytes(previous)
+        self.git('add', '.')
+        self.git('commit', '-qm', 'binary base')
+        (self.repo / 'remove').unlink()
+        (self.repo / 'modify').write_bytes(current)
+        name = 'new\tfile with spaces'
+        (self.repo / name).write_bytes(current)
+        self.file.write_text('also changed')
+        out = self.snapshot('--local', '--manifest', '--include', name)
+        path = out / 'snapshot.json'
+        state = json.loads(path.read_text())
+        files = {f['path']: f for f in state['files']}
+        self.assertEqual(set(files), {'code', 'remove', 'modify', name})
+        self.assertFalse(files['code']['binary'])
+        for key, status, old, new in [('remove', 'D', previous, None), ('modify', 'M', previous, current),
+                                      (name, 'A', None, current)]:
+            entry = files[key]
+            self.assertTrue(entry['binary'])
+            self.assertEqual(entry['change'], status)
+            for side, data in [('before', old), ('after', new)]:
+                if data is None:
+                    self.assertIsNone(entry[side])
+                else:
+                    self.assertEqual(entry[side]['size'], len(data))
+                    self.assertEqual(entry[side]['sha256'], hashlib.sha256(data).hexdigest())
+                    self.assertEqual(self.git('cat-file', 'blob', entry[side]['oid']), data)
+        self.run_helper('--check', out)
+        original = path.read_text()
+        files[name]['after']['size'] += 1
+        path.write_text(json.dumps(state))
+        self.run_helper('--check', out, fail=True)
+        path.write_text(original)
+        (self.repo / name).write_bytes(b'other\0')
+        self.run_helper('--check', out, fail=True)
+
+    def test_manifest_rejects_nonregular_objects(self):
+        link = self.repo / 'link'
+        link.symlink_to('code')
+        self.git('add', 'link')
+        self.git('commit', '-qm', 'link')
+        self.run_helper('HEAD~1', '--manifest', fail=True)
+        tip = self.git('rev-parse', 'HEAD').decode().strip()
+        self.git('update-index', '--add', '--cacheinfo', '160000', tip, 'nested')
+        self.git('commit', '-qm', 'gitlink')
+        self.run_helper('HEAD~1', '--manifest', fail=True)
 
     def test_two_rounds(self):
         first = self.snapshot('main')

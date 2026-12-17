@@ -50,9 +50,19 @@ export async function exerciseReview(directory: string, source: Source, tree: Wo
   assert.match(proposal.draft.description, /checked security/)
   assert.equal(git('status', '--porcelain'), '?? preferences.txt\n')
   assert.equal(git('rev-parse', 'HEAD').trim(), tree.base)
-  writeFileSync(path, 'changed after approval')
+  // A binary replacement with a text-like filename still needs independent review.
+  writeFileSync(path, Buffer.from([1, 0, 2]))
   await assert.rejects(c.proposal('WP3'))
   const [second] = await c.review('WP3', ['preferences.txt'], false)
+  const binaryTask = launchFor(second).task
+  assert.match(binaryTask, /Hashes prove identity only/)
+  const binaryDir = binaryTask.match(/patch and commits in (.*) \(changes.patch/)![1]
+  const { files } = JSON.parse(readFileSync(join(binaryDir, 'snapshot.json'), 'utf8'))
+  assert.equal(files.length, 1)
+  assert.equal(files[0].path, 'preferences.txt')
+  assert.equal(files[0].binary, true)
+  assert.equal(files[0].after.size, 3)
+  assert.match(files[0].after.sha256, /^[a-f0-9]{64}$/)
   const [recheck] = await finish(second, 'simplify')
   const [standards2, spec2] = await finish(recheck, 'final')
   const count = calls.length

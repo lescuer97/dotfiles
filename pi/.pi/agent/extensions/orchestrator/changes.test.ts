@@ -1,10 +1,27 @@
 import assert from 'node:assert/strict'
-import { rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { temporaryDirectory } from './test-fixture.ts'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { git } from './binding.ts'
+import { reviewPaths } from './review.ts'
 import { changes, deliveryRows, editFile } from './changes.ts'
+
+test('review enumerates more than 1 MiB of untracked paths without truncation and respects local ignores', t => {
+  const cwd = temporaryDirectory(t)
+  git(cwd, 'init', '-q')
+  const base = git(cwd, 'write-tree')
+  const tree = { cwd, base, gitDir: join(cwd, '.git'), packageId: 'WP1', branch: 'test' }
+  const dir = join('cache', ...Array(3).fill('x'.repeat(210)))
+  mkdirSync(join(cwd, dir), { recursive: true })
+  const paths = Array.from({ length: 1700 }, (_, i) => join(dir, `file ${i}`))
+  assert.ok(Buffer.byteLength(paths.join('\0')) > 1024 * 1024)
+  for (const name of paths) writeFileSync(join(cwd, name), '')
+  writeFileSync(join(cwd, 'source.ts'), '')
+  assert.deepEqual(reviewPaths(tree).all, [...paths, 'source.ts'].sort())
+  writeFileSync(join(cwd, '.git/info/exclude'), '/cache/\n')
+  assert.deepEqual(reviewPaths(tree).all, ['source.ts'])
+})
 
 test('package review includes new and deleted paths, protects secrets and uses literal pathspecs', async t => {
   const cwd = temporaryDirectory(t)

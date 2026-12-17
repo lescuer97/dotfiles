@@ -1,5 +1,6 @@
 """Pin a comparison for read-only Pi reviewers. Run from the repository root."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,7 +9,7 @@ import tempfile
 
 
 def git(*args, index=None):
-    env = dict(os.environ, GIT_OPTIONAL_LOCKS='0', GIT_LITERAL_PATHSPECS='1')
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS='0', GIT_LITERAL_PATHSPECS='1', GIT_NO_REPLACE_OBJECTS='1')
     if index:
         env['GIT_INDEX_FILE'] = str(index)
     return subprocess.check_output(['git', *args], env=env)
@@ -47,10 +48,51 @@ def capture(target, paths):
     return state
 
 
+DIFF = ('diff', '--no-ext-diff', '--no-textconv', '--no-color', '--ignore-submodules=none')
+
+
+def blob_identity(oid):
+    if not oid.strip('0'):
+        return None
+    digest = hashlib.sha256()
+    size = 0
+    with subprocess.Popen(['git', '--no-replace-objects', 'cat-file', 'blob', oid], stdout=subprocess.PIPE) as proc:
+        for chunk in iter(lambda: proc.stdout.read(1024 * 1024), b''):
+            digest.update(chunk)
+            size += len(chunk)
+        if proc.wait():
+            raise ValueError(f'Cannot read snapshot blob {oid}')
+    return dict(oid=oid, size=size, sha256=digest.hexdigest())
+
+
+def file_manifest(state):
+    # Use the captured trees, not mutable checkout bytes. A rename is two paths,
+    # matching the orchestrator's scope and avoiding quoted patch filenames.
+    trees = (state['merge_base'], state['tree'], '--')
+    diff = (*DIFF, '--no-renames', '-z')
+    stats = git(*diff, '--numstat', *trees).split(b'\0')[:-1]
+    raw = git(*diff, '--raw', '--no-abbrev', *trees).split(b'\0')[:-1]
+    if len(raw) != 2 * len(stats):
+        raise ValueError('Incomplete change metadata')
+    files = []
+    for i, stat in enumerate(stats):
+        added, removed, path = stat.split(b'\t', 2)
+        old_mode, mode, old, new, status = raw[2*i][1:].decode('ascii').split()
+        if path != raw[2*i+1] or status not in ('A', 'M', 'D') or any(
+                m not in ('000000', '100644', '100755') for m in (old_mode, mode)):
+            raise ValueError(f'Unsupported object or inconsistent change metadata: {path!r}')
+        entry = dict(path=path.decode('utf-8'), change=status, binary=added == removed == b'-')
+        if entry['binary']:
+            entry.update(before=blob_identity(old), after=blob_identity(new))
+        files.append(entry)
+    return files
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('target', nargs='?', default='HEAD')
     parser.add_argument('--local', action='store_true')
+    parser.add_argument('--manifest', action='store_true', help='Inventory regular files and hash binary blobs')
     parser.add_argument('--include', action='append', default=[])
     parser.add_argument('--check', type=Path, help='Revalidate an earlier snapshot directory')
     parser.add_argument('--since', type=Path, help='Show net changes since an earlier snapshot')
@@ -62,12 +104,18 @@ def main():
     if a.check or a.since:
         old = json.loads(((a.check or a.since) / 'snapshot.json').read_text())
         if a.check:
-            if capture(old['target'], old['paths']) != old:
+            current = capture(old['target'], old['paths'])
+            if 'files' in old:
+                current['files'] = file_manifest(current)
+            if current != old:
                 parser.error('Stale snapshot; review again')
             print('Snapshot matches')
             return
     state = capture(a.target, a.include if a.local else None)
-    diff = ('diff', '--no-ext-diff', '--no-textconv', '--no-color', '--ignore-submodules=none')
+    diff = DIFF
+    if a.manifest:
+        state['files'] = file_manifest(state)
+        diff = (*DIFF, '--no-renames')
     tree = state['tree']
     patch = git(*diff, '--full-index', state['merge_base'], tree, '--')
     if not patch and not a.since:

@@ -16,6 +16,8 @@ Click **Open plans** above the input or press **Alt+O** (Esc then O on macOS) or
 | Left and right | Fold and expand a group |
 | + and − | Adjust sidebar width |
 
+Stuck on a task or review? See [Troubleshooting](#troubleshooting) for common errors, diagnostic commands and recovery steps.
+
 ## Starting a plan
 
 Use the sidebar for the full workflow. Each new run uses the current committed HEAD, one integration checkout and one checkout per eligible package. Run state uses version 2. Earlier coordinator databases cannot resume. Preserve any unfinished edits before starting a fresh run from a new scratch folder.
@@ -53,6 +55,67 @@ Pi never merges PRs. Local acceptance and rejection leave published branches and
 The first window owns the project lease. Other windows follow the owner’s updates and can pause, ask questions and send specialist guidance. Use takeover only after the owner has closed. No daemon continues dispatching after Pi exits. Reopening restores registered runs and requires explicit resume with runner reconciliation. An uncertain launch, changed checkout, changed setup or partial Git operation can require manual reconciliation. Preserve worktrees and the Pi state directory.
 
 Chat, steering, reviews and draft creation may use configured model providers. Messages and evidence are retained locally. Environment variables apply to setup commands. Setup does not run cleanup hooks. Archived READMEs should stay in place to keep them visible. Use a fresh plan path for a new run.
+
+## Troubleshooting
+
+Start in **Needs Attention**. Note the package, stage, latest error and checkout path. Pause before changing files and wait for active specialists to finish. A completion notification can describe an earlier attempt; check the current sidebar state before retrying. Preserve the worktrees, review artifacts and Pi state.
+
+### Work is missing or Git shows the wrong changes
+
+The original checkout, integration checkout and package checkout have different jobs. Workers edit the **package** worktree. A clean original checkout does not mean the worker failed. Run `git worktree list` in the project, then run these read-only checks from the package root shown in the sidebar:
+
+```sh
+git rev-parse --show-toplevel
+git status --short --branch
+git diff --stat HEAD
+git ls-files --others --exclude-standard | head -40
+```
+
+`git diff` alone omits untracked files. If the implementation is present, choose **Reverify existing work** rather than starting another writer. If required inputs exist only in the original checkout, check [worktree setup](#worktree-setup).
+
+### `spawnSync git ENOBUFS` or `Too many paths for a review snapshot`
+
+These are different limits. `ENOBUFS` means the process produced more output than the caller could capture. Review path enumeration allows 16 MiB per Git command. `E2BIG` means the OS rejected the argument list when launching the snapshot helper. Increasing the output buffer does not fix `E2BIG`.
+
+```sh
+# Measure the untracked path list in bytes, not the size of the files.
+git ls-files -z --others --exclude-standard | wc -c
+# Show directories with the most untracked paths.
+git ls-files --others --exclude-standard | cut -d/ -f1-2 | sort | uniq -c | sort -rn | head -20
+# Substitute an actual generated path to see which ignore rule applies.
+git check-ignore -v -- path/to/generated/output
+```
+
+Move future build output outside the checkout or add narrow project ignore rules for confirmed generated files. For a local-only rule, remember that `.git/info/exclude` is normally shared by linked worktrees. Ignore rules do not untrack committed files. Do not blanket-ignore the plan folder, fixtures or evidence, and do not run `git clean` to clear this error. Recheck the counts and **View diff**. If the paths are all deliverables, split the work into smaller packages. Never review a truncated list.
+
+### `Incomplete review coverage`, binary files or `unrecognized arguments: --manifest`
+
+- **Helper mismatch:** run `python3 ~/.agents/skills/review-loop/scripts/review_snapshot.py --help` and look for `--manifest`. Update the helper and extension together. If the old binary-file rejection persists, check which extension Pi loaded and run `/reload` in that session.
+- **Snapshot paths differ from the approved scope:** compare **View diff** with `snapshot.json` → `files` in the review directory shown in the stage details. Renames appear as removal plus addition. Check for files created, removed or newly ignored during capture. Stop the writer, inspect the new scope and start a fresh review.
+- **Unsupported object:** inspect `git ls-files --stage -- path/to/file`. Modes `120000` and `160000` denote a symlink and a Git link. The manifest supports regular files only. Resolve the scope with the operator; do not hide an intended change or bypass the guard.
+- **Reviewer reports incomplete evidence:** a binary file is not itself a failure. Its recorded hashes and sizes identify the content but do not establish correctness. Supply relevant project evidence such as tests, reproducible generation instructions or provenance, then retry the affected stage if the snapshot is still current.
+
+### `Stale review artifacts` or `Stale snapshot; review again`
+
+A reviewed file, Git state or review artifact may have changed. Check the package path, branch, HEAD, staged and unstaged changes, and untracked paths. Wait for any generators to finish. Never edit the snapshot or copy a digest from an older attempt. If the snapshot is stale, use **Run reviews** on the current scope. Retry a single stage only when its snapshot remains valid.
+
+### The same task keeps coming back
+
+Open **Corrections** and compare the latest finding with the previous one. A corrective edit can affect earlier tasks, so a fresh independent check is expected. Repeating an unchanged permission failure is not useful.
+
+- **Missing authority or inputs:** open the specific permission finding → **Ask orchestrator**. Request acquisition only if authorized. A fresh compilation cache with prepopulated sources does not prove a clean dependency download.
+- **A one-time workaround was forgotten:** for a debug permission finding, describe exactly which check to exclude and what to verify instead. Choose **Approve verification exception** to retain it for that task. **Retry once** does not persist. Previously issued one-time guidance is not migrated. See [Resolving blockers](#resolving-blockers).
+- **The same defect persists:** compare the evidence and supply a different correction or revise conflicting requirements. Automatic corrections stop after three attempts. Do not reset the run to bypass the limit.
+
+### A build passed but verification failed
+
+Compare the exact commands, target, build mode, environment and exit status. A successful build does not prove runtime behavior, and a passing test target does not cover a different failing target. Ask debug to reproduce the failing check in the assigned checkout. If a failure appears unrelated, compare with the same check on the approved base in an isolated checkout before calling it pre-existing. Record reused evidence separately from fresh execution.
+
+### Nothing launches, or an installed fix seems absent
+
+Check for a paused plan, unmet package dependencies, exhausted slots or an uncertain runner. Confirm the previous runner exited before choosing **Verified stopped**. Use **Resume** after resolving the blocker. If another window owns the project, return to that window rather than starting a second coordinator.
+
+Editing a dotfiles worktree does not necessarily update the active extension. Compare the worktree with the installed copy, check for an explicit `-e` path, then run `/reload` in the owning Pi session after updating the intended copy. Reopen `/orchestrations` and reconcile the existing run. If extension tests fail with `fatal: not a git repository`, run them from the extension directory **inside the dotfiles Git checkout**; the test fixtures clone the current repository.
 
 ## Verification
 
@@ -93,6 +156,8 @@ Under **Needs Attention**, open a worker or debug permission finding and choose 
 For a debug permission blocker, ask for a specific verification workaround (for example, “Exclude remote acquisition; verify the existing offline inputs”). Review the proposed wording. **Retry once** applies it only to the next debug launch. **Approve verification exception** retains it for this task across restarts, correction rechecks and package review. Excluded checks must be reported as unverified. This does not grant permissions, waive implementation requirements or automatically pass the task. A new approved exception replaces the previous one; revising the affected task clears it. Existing one-time guidance is not converted automatically.
 
 The resolver uses bash with the host's network permissions in the package worktree. Its profile instructs it to use official sources and avoid global installs and lifecycle scripts. These are instructions, not OS isolation. After confirmed process exit the coordinator checks the returned SHA-256 digests against regular files in that checkout. A mismatch or failed acquisition leaves the original role blocked. Matching files permit a retry, never task acceptance. Independent verification and package review still apply.
+
+Review snapshots require the matching `review-loop/scripts/review_snapshot.py` helper with `--manifest`. The digest covers `snapshot.json`, whose `files` list must match the approved paths. Git classifies each regular-file change; renames appear as removal and addition. Binary entries include before/after Git blob IDs, byte sizes and SHA-256 digests (null on the absent side). These identify the captured content, not its safety or suitability. Reviewers assess project evidence and must report incomplete coverage if it is insufficient. Unsupported object types, including symlinks and submodules, block capture.
 
 Each specialist sees the approved objective, package constraints, task dependencies, statuses and acceptance checks. When a worker reports a conflict between tasks with `changes-requested`, debug independently checks the current implementation. A passing check clears the conflict. A confirmed defect sends the worker back into the same package worktree to repair shared code and add a regression test. The coordinator archives earlier passing verdicts and rechecks those tasks before review. Incompatible requirements need a human decision.
 
