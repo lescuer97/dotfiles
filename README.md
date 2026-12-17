@@ -23,12 +23,13 @@ Edit profiles in [`agents/.agents/subagents/`](agents/.agents/subagents/). The `
 | --- | --- | --- |
 | `scout` | Pi | Locate code, trace dependencies and identify existing tests without executing anything. |
 | `worker` | Pi and OpenCode | Implement a scoped change, including tests and documentation. |
+| `dependency-resolver` | Pi | Fetch and verify public project dependencies and fixtures on explicit request. |
 | `debug` | Pi | Reproduce a failure, measure behavior or run authorized checks. Fix only on request. |
 | `reviewer` | Pi | Independently assess a plan or patch for correctness, regressions and coverage gaps. |
 | `security` | Pi and OpenCode | Assess trust boundaries and security risks read-only; recommend mitigations. |
 
-OpenCode links to the shared files and uses their model defaults. Pi discovers profiles with a `name` field and applies `subagents.agentOverrides` in `settings.json` for its own models and tool lists. The Pi worker has no shell; the OpenCode worker can run authorized checks. The coordinator owns planning, design decisions and final acceptance.
+OpenCode links to the shared files and uses their model defaults. Pi discovers profiles with a `name` field and applies `subagents.agentOverrides` in `settings.json` for its own models and tool lists. Both workers can run authorized local shell checks. Pi enables optional Code Mode for Worker, Debug, Scout and Reviewer through tool overrides. Scout and Reviewer retain read-only tools. Security and the coordinator keep their existing tool selections. The coordinator owns planning, design decisions and final acceptance.
 
-When migrating, back up any old copies of these profiles in `~/.pi/agent/agents/` and any standalone OpenCode `coding.md` outside the discovery directories to avoid duplicates. Don't move unrelated profiles.
+Migrate shared profiles and Pi settings together. Preserve local settings and merge the complete `subagents.agentOverrides` and `subagents.modelScope` entries. The shared Worker and Security model defaults fall outside the Pi allowlist. Back up any old copies of these profiles in `~/.pi/agent/agents/` and any standalone OpenCode `coding.md` outside the discovery directories to avoid duplicates. Don't move unrelated profiles.
 
 Sign in to OpenAI with `/login` in Pi. For Numes, supply `NUMES_API_KEY` through your environment, never as a literal in `models.json`. Keep `auth.json`, MCP configuration, skill-manager state and backups local. Check `settings.json` before committing: Pi can write a device ID and changelog state back through the link.

@@ -13,9 +13,22 @@
     "defaultExtensions": [],
     "defaultInheritGlobalContext": false,
     "agentOverrides": {
+      "dependency-resolver": {
+        "model": "openai/gpt-6.1-sol",
+        "tools": ["read", "write", "edit", "grep", "find", "ls", "bash"]
+      },
       "worker": {
         "model": "openai/gpt-6.1-sol",
-        "tools": ["read", "write", "edit", "grep", "find", "ls"]
+        "tools": ["read", "write", "edit", "grep", "find", "ls", "bash", "codemode"]
+      },
+      "debug": {
+        "tools": ["read", "grep", "find", "ls", "bash", "write", "edit", "codemode"]
+      },
+      "scout": {
+        "tools": ["read", "grep", "find", "ls", "codemode"]
+      },
+      "reviewer": {
+        "tools": ["read", "grep", "find", "ls", "codemode"]
       },
       "security": {
         "model": "numes/dealignai/deepseek-v4.1-flash-uncensored-fp8",
@@ -33,6 +46,7 @@
       ],
       "agents": {
         "scout": { "allow": ["openai/gpt-6-luna"] },
+        "dependency-resolver": { "allow": ["openai/gpt-6.1-sol"] },
         "worker": { "allow": ["openai/gpt-6.1-sol"] },
         "debug": { "allow": ["openai/gpt-6.1-sol"] },
         "reviewer": { "allow": ["openai/gpt-6.3-astra"] },

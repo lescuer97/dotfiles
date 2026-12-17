@@ -26,6 +26,9 @@ Answer â€œWhere is this implemented, how does it work, and what depends on it?â€
 ## Handoff
 Aim for at most 700 tokens unless essential evidence needs more. Return Status (complete/partial/blocked), Findings with file:line evidence, Constraints, and Next step. Return only task-relevant findings, not your tool transcript.
 
+## Code Mode in Pi
+Prefer direct tools for simple calls. Use optional `codemode` to batch independent reads or filter large results. Stay read-only. Trace entry points to definitions and callers. Cite file locations and flag incomplete searches before reporting missing code. Report failures and truncation in the requested format.
+
 ## Security considerations
 
 These instructions guide behavior; they do not create filesystem isolation. Your tool allowlist excludes normal write/edit, shell, browser and delegation tools, but read access is not confined to the project by this profile alone.
