@@ -1,0 +1,40 @@
+import { active, canSkip, type reviewPlan } from './binding.ts'
+import type { Row } from './board.ts'
+import type { inspectExecution } from './scheduler.ts'
+
+export function attention(key: string, title: string, plan: ReturnType<typeof reviewPlan>,
+  state: Awaited<ReturnType<typeof inspectExecution>>): Row[] {
+  const rows: Row[] = []
+  for (const pkg of plan.packages) {
+    if (state.milestones.some(m => m.packageId === pkg.id)) continue
+    const review = state.reviews.findLast(r => r.packageId === pkg.id)
+    const current = new Map(state.attempts.filter(a => a.packageId === pkg.id &&
+      (a.stage ? review && a.round === review.round : pkg.tasks.some(t => t.id === a.task)))
+      .map(a => [a.stage ?? a.task, a]))
+    const attempts = [...current.values()]
+    const blocked = attempts.filter(a => a.state === 'blocked')
+    const uncertain = attempts.filter(a => a.state === 'uncertain')
+    if (!uncertain.length && !blocked.length && !review?.stale) continue
+    const pending = attempts.filter(a => active(a) && a.state !== 'uncertain').map(a => a.stage ?? a.task)
+    const details = [pkg.id + ' · ' + pkg.title]
+    const history = state.corrections.filter(c => c.packageId === pkg.id)
+    if (history.length) details.push('Correction history · '+history.length+' attempts')
+    if (review?.stale) details.push('The reviewed snapshot changed. A new review is required.')
+    for (const a of uncertain) {
+      details.push('', (a.stage ?? a.task) + ' · Launch unconfirmed',
+        'Pi did not confirm the runner. Approval is unavailable until checks and the commit draft finish.',
+        'Choose Resume on the plan to look up the original runner. If lookup fails, reconcile before retrying.',
+        ...(a.stage && !['simplify', 'document'].includes(a.stage)
+          ? ['Once you confirm the runner stopped, open this finding to retry' + (canSkip(a.stage) ? ' or skip this step.' : '.')] : []),
+        ...(a.evidence ? [a.evidence] : []), 'Request ' + a.requestId)
+    }
+    for (const a of blocked) {
+      details.push('', (a.stage ? 'Round ' + a.round + ' · ' + a.stage : a.task) + ' · ' + a.agent,
+        a.need ? 'Permission · ' + a.need + ' · choose an action' : a.category ?? a.check, a.evidence || 'No evidence recorded.')
+    }
+    if (pending.length) details.push('', 'Wait for outstanding specialists before retrying · ' + pending.join(', '))
+    rows.push({ id: key + ':attention-' + pkg.id, label: title + ' · ' + pkg.id + ' ' + pkg.title,
+      action: 'resolve ' + pkg.id, details, tone: 'warn' })
+  }
+  return rows
+}
