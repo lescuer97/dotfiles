@@ -1,196 +1,521 @@
-import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
-import { ensureIntegration } from './integration.ts'
-import { bindPlan, git, integrationBase, reviewPlan, type Source } from './binding.ts'
-import { executionController } from './scheduler.ts'
-import { call, object, type ParentBus } from './rpc.ts'
-import { checkWorkspace } from './worktrees.ts'
-import { reviewPaths } from './review.ts'
+import { canOpenLazygit } from './lazygit.ts'
+import { createHash } from 'node:crypto'
+import { retire } from './retire.ts'
+import { githubAccess, type GitHubAccess } from './github-access.ts'
+import { accepted, publish } from './pull-requests.ts'
+import { finalBranch } from './final-branch.ts'
+import { dashboard } from './dashboard.ts'
+import { truncateToWidth } from '@earendil-works/pi-tui'
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
+import { reviewPlan, type Source } from './binding.ts'
+import type { Row } from './board.ts'
+import { finishLocal } from './cleanup.ts'
+import { approve, approved, revoke } from './approval.ts'
+import { finalRows } from './delivery.ts'
+import { background } from './refresh.ts'
+import { importPlan } from './import-plan.ts'
+import { createPlan } from './create.ts'
+import { connect } from './driver.ts'
+import { editDraft, editPlan } from './edit.ts'
+import { configure, slotLimit } from './environment.ts'
+import { clean, type Context, type Host } from './host.ts'
+import { messageRun, perform, show, type Preferences, type Run } from './panel.ts'
+import { Pool } from './pool.ts'
+import { projectAt } from './project.ts'
+import { object } from './rpc.ts'
+import { open } from './run.ts'
 
-// Only the subset of Pi used here. No host runtime imports or command-line subprocess agent.
-type Context = {
-  cwd: string; hasUI: boolean; isProjectTrusted(): boolean
-  sessionManager: { getSessionId(): string }
-  ui: { confirm(title: string, message: string): Promise<boolean>; notify(message: string, kind?: 'info' | 'error'): void }
+function conversation(ctx: Context) {
+  return ctx.sessionManager
+    .getBranch()
+    .flatMap((entry) => {
+      const { role, content } = object(object(entry).message)
+      if (role !== 'user' && role !== 'assistant') return []
+      const text = Array.isArray(content)
+        ? content
+            .map((item) => object(item).text)
+            .filter(Boolean)
+            .join('\n')
+        : content
+      return typeof text === 'string' && text ? [role + ' · ' + clean(text)] : []
+    })
+    .join('\n\n')
 }
-type Handler = (args: string, ctx: Context) => Promise<void>
-type Host = {
-  events: ParentBus
-  registerCommand(name: string, command: { description: string; handler: Handler }): void
-  on(event: 'session_shutdown', handler: () => Promise<void>): void
-}
-const hash = (s: string) => createHash('sha256').update(s).digest('hex')
-const clean = (s: string) => s.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '?')
-const usage = '/execution inspect [WP1] | provision WP1 | milestone WP1 | start | pause | resume | review WP1 [docs] | draft WP1 | close'
 
-async function open(pi: Host, ctx: Context, source: Source, fingerprint: string) {
-  const plan = reviewPlan(source)
-  const home = process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent')
-  const project = join(home, 'orchestrator', hash(plan.cwd))
-  const directory = join(project, hash(plan.path))
-  mkdirSync(project, { recursive: true, mode: 0o700 })
-  const lease = new DatabaseSync(join(project, 'driver.sqlite'))
+function coordinator(pi: Host, host: Context) {
+  const shell = dashboard(host)
+  const { ctx } = shell
+  const project = projectAt(ctx.cwd)
+  let slots = 1
   try {
-    lease.exec('BEGIN IMMEDIATE')
-    await bindPlan(directory, source, fingerprint)
-  } catch (error) {
-    lease.close()
-    throw error
+    slots = slotLimit(project.root, project.home)
+  } catch (e) {
+    ctx.ui.notify(clean(String(e)), 'error')
   }
-  const stop = new AbortController()
-  const bus: ParentBus = { signal: stop.signal, on: (name, fn) => pi.events.on(name, fn), emit: (name, data) => pi.events.emit(name, data) }
-  const controller = executionController(bus, directory, source)
-  // Reattaching only authorizes inspection, never a new wave of agents.
-  try {
-    if ((await controller.inspect()).attempts.length) await controller.pause()
-  } catch (error) { lease.close(); throw error }
-  const notify = (text: string, kind: 'info' | 'error' = 'info') => {
-    if (!stop.signal.aborted) ctx.ui.notify(clean(text), kind)
+  const pool = new Pool(slots)
+  const runs = new Map<string, Run>()
+  const attaching = new Set<string>()
+  const errors = new Map<string, string>()
+  const draftAt = (key: string) => project.discover().find(s => project.location(s) === key)
+  let invalidRegistration = false
+  function registrations() {
+    invalidRegistration = false
+    return project.registered(() => { invalidRegistration = true })
   }
-  const inspect = async (pkg?: string) => {
-    const state = await controller.inspect()
-    const lines = [state.paused ? 'Paused (running agents may finish)' : plan.path]
-    for (const p of plan.packages.filter(p => !pkg || p.id === pkg)) {
-      const tree = state.workspaces.find(w => w.packageId === p.id)
-      lines.push(`${p.id} — ${p.title} · ${tree?.branch ?? 'not provisioned'}`)
-      const milestone = state.milestones.find(m => m.packageId === p.id)
-      if (milestone) lines.push(`  Integrated: ${milestone.branch} at ${milestone.tip}`)
-      if (tree && pkg) lines.push(tree.cwd)
-      for (const t of p.tasks) {
-        const a = state.attempts.findLast(a => a.task === t.id)
-        lines.push(`  ${t.id} ${t.title} · ${a ? `${a.agent}: ${a.state}` : 'pending'}`)
+  function dispatchAllowed() {
+    const previous = registrations()
+    if (invalidRegistration || errors.size) throw Error('Restore or reconcile interrupted plans before dispatch')
+    return previous
+  }
+  const settings = join(project.directory, 'sidebar.json')
+  const prefs: Preferences = existsSync(settings) ? JSON.parse(readFileSync(settings, 'utf8')) : {}
+  let refresh: (() => void) | undefined
+  let closed = false
+  let mutating = false
+  let generation = 0
+  const changed = () => { generation++; refresh?.() }
+  const status = () =>
+    ctx.ui.setStatus(
+      'orchestrator',
+      (driver.owner ? runs.size + (runs.size === 1 ? ' coordinator' : ' coordinators') : 'Observer') + ' · Ctrl+Shift+O',
+    )
+  async function remote(path: string, action: string, text?: string) {
+    if (closed || !ctx.isProjectTrusted()) throw Error('Coordinator unavailable')
+    if (action === 'version') return generation + ':' + await reader.version()
+    if (action === 'snapshot') return JSON.stringify(await localRows())
+    const run = runs.get(path)
+    if (!run || mutating) throw Error('Coordinator busy or plan unavailable')
+    mutating = true
+    try {
+      if (action === 'pause') {
+        await run.controller.pause()
+        return 'Paused'
       }
-      for (const a of state.attempts.filter(a => a.packageId === p.id)) {
-        if (a.stage) lines.push(`  Round ${a.round} · ${a.stage}: ${a.state}`)
-        if (pkg || a.state === 'blocked') lines.push(`  ${a.runId ?? a.requestId} ${a.evidence ?? ''}`)
-      }
-      const review = state.reviews.findLast(r => r.packageId === p.id)
-      if (review?.stale) lines.push('  Snapshot changed; review again')
-      else if (!milestone && review?.drafted) {
-        lines.push(`  /execution draft ${p.id} · /execution milestone ${p.id} (local commit approval)`)
-      }
+      if ((action === 'chat' || action.startsWith('steer ')) && text) return await messageRun(run, action, text)
+      throw Error('Use the coordinator window for this action')
+    } finally {
+      mutating = false
+      changed()
     }
-    notify(lines.join('\n'))
   }
-  function receive(value: unknown, completion: boolean) {
-    const { runId } = object(value)
-    if (typeof runId !== 'string' || stop.signal.aborted) return
-    void controller.native(runId, completion ? value : undefined).then(async changed => {
-      if (changed) await inspect()
-    }).catch(error => notify(String(error), 'error'))
-  }
-  const off = [pi.events.on('subagent:async-complete', e => receive(e, true)), pi.events.on('subagent:process-terminal', e => receive(e, false))]
-  async function close() {
-    if (stop.signal.aborted) return
-    stop.abort()
-    off.forEach(unsubscribe => unsubscribe())
-    try { await controller.inspect() } finally { lease.close() }
-  }
-  async function command(args: string) {
-    const [action = 'inspect', id, flag, extra] = args.trim() ? args.trim().split(/\s+/) : []
-    if (extra || (flag && (action !== 'review' || flag !== 'docs')) || (id && !plan.packages.some(p => p.id === id))) throw Error(usage)
-    if (action === 'inspect') return inspect(id)
-    if (action === 'pause' && !id) { await controller.pause(); return inspect() }
-    if (action === 'draft' && id) {
-      const { draft, groups } = await controller.proposal(id)
-      return notify(`Draft only · ${draft.branch}\n${groups.map(g => g.title).join('\n')}\n\n${draft.description}`)
+  const driver = connect(project.directory, remote)
+  async function attach(source: Source, fingerprint: string) {
+    const key = project.location(source)
+    const existing = runs.get(key)
+    if (existing) return existing
+    if (attaching.has(key)) throw Error('Coordinator already opening')
+    attaching.add(key)
+    try {
+      const run = await open(pi, ctx, source, key, pool, fingerprint, changed)
+      if (closed) {
+        await run.close()
+        throw Error('Session closed')
+      }
+      runs.set(key, run)
+      errors.delete(key)
+      status()
+      return run
+    } finally {
+      attaching.delete(key)
     }
-    if (reviewPlan(source).fingerprint !== fingerprint) throw Error('Checkout or plan changed; reconcile first')
-    if (action === 'milestone' && id) {
-      const p = await controller.proposal(id)
-      const merge = p.head === p.base ? '' : `\nAlso create a local merge commit with ${p.base}.`
-      if (!await ctx.ui.confirm(`Commit and integrate ${id} locally?`, clean(
-        `${p.title}\nCreate ${p.branch} from reviewed tree ${p.tree} on ${p.head}.${merge}\nSnapshot ${p.digest}\n${p.paths.join('\n')}\nUses Git plumbing without commit hooks. Original checkout and worktree stay untouched. No push.`))) return
-      const tip = await controller.integrate(p)
-      notify(`Integrated ${id} at ${tip} on ${p.branch}. Use /execution resume for the next wave.`)
-      const status = await controller.inspect()
-      const ready = plan.packages.filter(pkg => pkg.blockers.includes(id) && !status.workspaces.some(w => w.packageId === pkg.id) &&
-        pkg.blockers.every(dep => status.milestones.some(m => m.packageId === dep)))
-      if (ready.length && await ctx.ui.confirm('Provision newly eligible worktrees?', `${ready.map(pkg => pkg.id).join(', ')} from ${tip}. No agent launch.`)) {
-        for (const pkg of ready) {
-          stop.signal.throwIfAborted()
-          await controller.provision(pkg.id, tip)
+  }
+  async function restore() {
+    if (driver.owner)
+      for (const source of registrations()) {
+        try {
+          await attach(source, reviewPlan(source).fingerprint)
+        } catch (e) {
+          errors.set(project.location(source), String(e))
         }
       }
-      return inspect()
-    }
-    if (action === 'provision' && id) {
-      const base = integrationBase(plan, (await controller.inspect()).milestones)
-      if (await ctx.ui.confirm(`Create or reuse ${id}?`, clean(`Local Git branch and worktree from ${base}. No agent launch.`))) {
-        stop.signal.throwIfAborted()
-        ensureIntegration(directory, source)
-        await controller.provision(id, base)
-        await inspect(id)
-      }
+    status()
+  }
+  async function transition(source: Source, event: 'approve' | 'launch', expected: string) {
+    const approvalOnly = event === 'approve'
+    const key = project.location(source)
+    if (existsSync(join(key, 'archived.json')))
+      throw Error('This plan is archived. Use a new README for another run.')
+    const previous = approvalOnly ? registrations() : dispatchAllowed()
+    if (previous.some(r => project.location(r) === key)) throw Error('Already registered. Refresh plans.')
+    const plan = reviewPlan(source)
+    if (plan.fingerprint !== expected) throw Error('Plan or checkout changed. Review again.')
+    if (closed) return
+    if (approvalOnly) {
+      approve(key, source, plan.fingerprint)
+      prefs.selected = key + ':README'
+      prefs.folded = prefs.folded?.filter((id) => id !== 'section:ready')
       return
     }
-    if (!((action === 'review' && id) || (['start', 'resume'].includes(action) && !id))) throw Error(usage)
-    const ping = await call(bus, randomUUID(), 'ping', {})
-    const caps = object(ping.capabilities)
-    if (object(ping.session).sessionId !== ctx.sessionManager.getSessionId() || caps.asyncSpawn !== true || object(caps.processTerminalProof).version !== 1) {
-      throw Error('Active pi-subagents session with runner proof required')
+    if (!approved(key, source)) throw Error('Approval changed. Review again.')
+    if (runs.has(key)) throw Error('Already attached')
+    const run = await attach(source, plan.fingerprint)
+    try {
+      project.save(source)
+      revoke(key)
+    } catch (e) {
+      await run.close()
+      runs.delete(key)
+      throw e
     }
-    const state = await controller.inspect()
-    if (action === 'review' && id) {
-      const tree = state.workspaces.find(w => w.packageId === id)
-      if (!tree) throw Error('Provision package first')
-      checkWorkspace(plan.cwd, tree)
-      const { all } = reviewPaths(tree)
-      if (!await ctx.ui.confirm(`Review ${id}?`, clean(`Approve these files for snapshots, simplification${flag ? ', API docs' : ''}, checks, independent reviews, security and drafting. Uses configured providers. Other ready work may continue.\n${all.join('\n')}`))) return
-      await controller.review(id, all, flag === 'docs')
-    } else {
-      if (!state.workspaces.length) throw Error('Use /execution provision WP1 first')
-      if (action === 'start' && (state.paused || state.attempts.length)) throw Error('Existing run: use /execution resume')
-      if (!await ctx.ui.confirm(`${action} execution?`, clean(`Allow agents to edit and run local checks in provisioned worktrees using configured providers. Two slots; no publishing.\n${state.workspaces.map(w => w.cwd).join('\n')}`))) return
-      if (action === 'resume') await controller.resume()
-      else await controller.start()
-    }
-    await inspect()
+    prefs.selected = key + ':README'
+    prefs.folded = prefs.folded?.filter((id) => id !== 'section:running')
+    await run.command('start')
   }
-  return { close, command, inspect }
+
+  const access = new Map<string, GitHubAccess>()
+  const checking = new Set<string>()
+  const checkouts = new Set([project.root])
+  function checkGitHub(cwd: string, fresh = false) {
+    if (checking.has(cwd)) return
+    checking.add(cwd)
+    void githubAccess(cwd, fresh).then(next => {
+      checking.delete(cwd)
+      if (closed || JSON.stringify(access.get(cwd)) === JSON.stringify(next)) return
+      if (next) access.set(cwd, next)
+      else access.delete(cwd)
+      changed()
+    })
+  }
+  const reader = background(project, pool)
+  let version: string | undefined
+  async function localRows() {
+    const before = generation
+    const result = await reader.scan(runs, errors, access)
+    for (const cwd of result.checkouts) checkouts.add(cwd)
+    return { rows: result.rows, version: before + ':' + result.version }
+  }
+  async function menu() {
+    const rows: Row[] = [
+      {
+        id: 'refresh',
+        label: 'Refresh · ' + basename(project.root),
+        action: 'refresh',
+        details: [
+          project.root,
+          driver.owner
+            ? 'Coordinator · ' + pool.limit + ' specialist slots'
+            : 'Observer · select a plan to inspect or message it',
+          'Navigate with arrows. Press Enter to open. Use fullscreen Pi for mouse input.',
+        ],
+      },
+    ]
+    function action(id: string, label: string, hint: string, level = 0) {
+      rows.push({ id, action: id, label, details: [hint], level })
+    }
+    if (driver.owner) {
+      rows.push({
+        id: 'section:new', label: 'NEW PLAN', tone: 'accent',
+        details: ['Create or import a draft. Review and approve it before starting.'],
+      })
+      action('new', '+ New orchestration', 'Start from a brief, answer planning questions and review the README.', 1)
+      action('promote', '+ From this conversation', 'Review the current conversation before sending it to the planner.', 1)
+      action('import', '+ Import existing README', 'Copy a plan from this project into .scratch for review.', 1)
+      version = undefined
+      const local = await localRows()
+      version = local.version
+      rows.push(...local.rows)
+      action('configure', 'Project environment', join(project.root, '.pi/environment.toml'))
+      action('visibility', prefs.hidden ? 'Enable auto-open' : 'Disable auto-open',
+        'Show this sidebar on startup when the project has active plans.')
+    } else {
+      action('takeover', 'Take over if disconnected', 'Only available after the coordinator releases its lock.')
+      try {
+        const observed: Awaited<ReturnType<typeof localRows>> = JSON.parse(await driver.request('', 'snapshot'))
+        version = observed.version
+        for (const row of observed.rows) {
+          if (row.action && !['pause', 'chat'].includes(row.action) && !row.action.startsWith('steer ')) {
+            row.action = undefined
+            row.details.unshift('Action available in coordinator window')
+          }
+          rows.push(row)
+        }
+      } catch (e) {
+        version = undefined
+        rows[1].details.unshift(String(e))
+      }
+    }
+    return rows
+  }
+  async function panel(initial: Row[]) {
+    let timer: ReturnType<typeof setInterval> | undefined
+    for (let rows = initial; !closed; rows = await menu()) {
+      const { action } = await show(ctx, rows, prefs, fn => {
+        refresh = fn
+        clearInterval(timer)
+        if (!fn) return
+        let polling = false
+        timer = setInterval(async () => {
+          if (polling) return
+          polling = true
+          try {
+            const next = driver.owner ? generation + ':' + await reader.version() : await driver.request('', 'version')
+            if (refresh === fn && !closed && version !== next) fn(true)
+          } catch { /* Retry after an atomic save or transient filesystem error. */ }
+          finally { polling = false }
+        }, 1000)
+        if (driver.owner) for (const cwd of checkouts)
+          checkGitHub(cwd)
+      }, menu, () => {
+        if (driver.owner) for (const cwd of checkouts) checkGitHub(cwd, true)
+      })
+      if (!action) break
+      if (action === 'takeover') return true
+      if (mutating) {
+        ctx.ui.notify('Wait for the other window')
+        continue
+      }
+      mutating = true
+      try {
+        const key = prefs.selected!.split(':')[0]
+        if (!driver.owner) {
+          const text = action === 'pause' ? undefined : await ctx.ui.editor('Message coordinator or specialist')
+          if (text || action === 'pause')
+            await ctx.ui.select(clean(await driver.request(key, action, text)), ['Back'])
+          continue
+        }
+        if (action === 'visibility') {
+          prefs.hidden = !prefs.hidden
+          continue
+        }
+        if (action === 'configure') {
+          await configure(project.root, ctx.ui)
+          continue
+        }
+        if (action === 'new' || action === 'promote' || action === 'import') {
+          const path =
+            action === 'import'
+              ? await importPlan(project.root, ctx.ui)
+              : await createPlan(project.root, action === 'new' ? '' : conversation(ctx), ctx.ui)
+          if (path) {
+            prefs.selected = project.location({ cwd: project.root, path }) + ':README'
+            prefs.folded = prefs.folded?.filter((id) => id !== 'section:review')
+          }
+          continue
+        }
+        if (action.startsWith('pr ')) {
+          const run = runs.get(key)
+          const source = run?.source ?? draftAt(key)
+          if (!source) throw Error('Plan unavailable')
+          const delivery = run ? { packages: (await run.controller.inspect()).milestones } : accepted(key)
+          if (!delivery || (!run && !existsSync(join(key, 'archived.json')))) throw Error('Delivery unavailable')
+          const title = readFileSync(source.path, 'utf8').split('\n')[0].replace(/^# +/, '') || basename(source.path)
+          const displayed = access.get(source.cwd)
+          const result = await publish(source.cwd, key, delivery, action.slice(3), title, async cwd => {
+            const latest = await githubAccess(cwd, true)
+            if (!displayed || JSON.stringify(latest) !== JSON.stringify(displayed)) throw Error('GitHub destination changed. Refresh first.')
+            return latest
+          })
+          if (result) await ctx.ui.select(clean(result), ['Back to plans'])
+          continue
+        }
+        const [operation, revision] = action.split(' ')
+        const registered = ['editDraft', 'proposeDraft', 'reattach', 'revoke', 'reconcile', 'delete', 'replace'].includes(operation)
+          ? registrations().find((r) => project.location(r) === key)
+          : undefined
+        if (operation === 'delete' || operation === 'replace') {
+          const run = runs.get(key)
+          const source = run?.source ?? registered ?? draftAt(key)
+          if (!source || project.location(source) !== key) throw Error('Plan changed. Refresh first.')
+          const markdown = readFileSync(source.path, 'utf8')
+          if (createHash('sha256').update(markdown).digest('hex') !== revision) throw Error('README changed. Review again.')
+          const deleting = operation === 'delete'
+          if (deleting || !existsSync(join(key, 'archived.json'))) {
+            const started = !!run || !!registered || existsSync(join(key, 'session.sqlite'))
+            const title = !deleting ? 'Cancel old run and use this README?' : started ? 'Cancel and delete this plan?' : 'Delete this draft?'
+            const effect = deleting ? 'Remove the plan and move its README to a hidden recovery file.' :
+              'Keep this README and return it to Plan Review without previous approvals.'
+            if (!await ctx.ui.confirm(title, clean([source.path, effect,
+              ...(started ? ['Stop agents and remove clean worktrees. Unfinished edits and published work are preserved.'] : []),
+            ].join('\n')))) continue
+            if (closed || project.location(source) !== key) throw Error('Coordinator changed. Refresh first.')
+          }
+          const result = await retire(key, source, pi.events, run, deleting, markdown)
+          pool.forget(key)
+          runs.delete(key)
+          errors.delete(key)
+          status()
+          prefs.selected = result.backup ? 'section:review' : project.location(source) + ':README'
+          prefs.folded = prefs.folded?.filter(id => id !== 'section:review')
+          ctx.ui.notify(clean([result.backup ? 'Plan removed. Recovery file ' + result.backup : 'README ready for fresh review.',
+            ...result.kept.map(path => 'Preserved ' + path)].join('\n')))
+          continue
+        }
+        if (action === 'editDraft' || action === 'proposeDraft') {
+          const source = draftAt(key)
+          if (!source || registered) throw Error('Draft changed. Refresh the sidebar.')
+          await editDraft(key, source, ctx.ui, action === 'proposeDraft')
+          prefs.selected = key + ':README'
+          continue
+        }
+        if (action === 'reattach') {
+          if (!registered) throw Error('Missing registration. Restore the original checkout and run first.')
+          await attach(registered, reviewPlan(registered).fingerprint)
+          continue
+        }
+        if (action === 'revoke') {
+          if (registered) throw Error('This plan has started.')
+          revoke(key)
+          prefs.selected = key + ':README'
+          prefs.folded = prefs.folded?.filter((id) => id !== 'section:review')
+          continue
+        }
+        if (operation === 'launch' || operation === 'approve') {
+          const source = draftAt(key)
+          if (source) await transition(source, operation, revision)
+          continue
+        }
+        if (action === 'reconcile' && registered && !runs.has(key)) {
+          await editPlan(key, registered, ctx.ui, 'reconcile')
+          await attach(registered, reviewPlan(registered).fingerprint)
+          continue
+        }
+        const current = runs.get(key)
+        if (!current) throw Error('Plan unavailable')
+        if (/^(start|resume|review|milestone)/.test(action)) dispatchAllowed()
+        if (action.startsWith('inspectReview ')) {
+          const id = action.split(' ')[1]
+          const options = new Map([
+            ['View diff', 'diff'],
+            ['Commit plan & draft', 'draft'],
+            ['Approve & integrate', 'milestone'],
+          ])
+          if (canOpenLazygit) options.set('Open Lazygit', 'lazygit')
+          const choice = await ctx.ui.select(
+            clean(current.plan.path + ' · ' + id + '\nApprove & integrate immediately commits locally and continues eligible work. No push.'),
+            [...options.keys()],
+          )
+          const mode = choice && options.get(choice)
+          if (mode === 'milestone') dispatchAllowed()
+          if (mode) await perform(ctx, current, mode + ' ' + id)
+          continue
+        }
+        if (action === 'delivery') {
+          const { plan, source, controller } = current
+          const state = await controller.inspect()
+          const tip = state.milestones.at(-1)?.tip
+          if (!tip || !plan.packages.every(p => state.milestones.some(m => m.packageId === p.id)))
+            throw Error('Approve all packages first')
+          const { action: choice } = await show(ctx, finalRows(plan, tip, key), {})
+          if (!choice) continue
+          if (reviewPlan(source).fingerprint !== plan.fingerprint) throw Error('Plan changed. Review delivery again.')
+          if (choice === 'changes') {
+            const packages = plan.packages.map(p => p.id + ' · ' + p.title)
+            const selected = packages.length === 1 ? packages[0] : await ctx.ui.select('Follow up which package?', packages)
+            if (!selected) continue
+            await perform(ctx, current, 'followup ' + selected.split(' ')[0])
+            if (current.plan.fingerprint !== plan.fingerprint) {
+              prefs.selected = key + ':README'
+              prefs.folded = prefs.folded?.filter(id => id !== 'section:paused')
+              ctx.ui.notify('Follow-up ready. Choose Resume to start it.')
+            }
+            continue
+          }
+          if (choice !== 'accept' && choice !== 'reject') continue
+          const finished = await finishLocal(source, key, state, ctx.ui, choice)
+          if (!finished) continue
+          renameSync(join(key, 'source.json'), join(key, 'archived.json'))
+          const outcome = choice === 'accept' ? 'Created ' + finalBranch(plan.fingerprint) : 'Rejected'
+          ctx.ui.notify(clean([outcome + '. Plan archived. Original checkout unchanged.',
+            ...finished.kept.map(path => 'Preserved worktree with ignored files · ' + path)].join('\n')))
+          await current.close()
+          runs.delete(key)
+          prefs.selected = key + ':README'
+          prefs.folded = prefs.folded?.filter(id => id !== 'section:archived')
+          status()
+          continue
+        }
+        await perform(ctx, current, action)
+      } catch (e) {
+        await ctx.ui.select(clean(String(e)), ['Back to plans'])
+      } finally {
+        mutating = false
+        generation++
+      }
+    }
+    if (driver.owner && !closed) writeFileSync(settings, JSON.stringify(prefs), { mode: 0o600 })
+    return false
+  }
+  return {
+    restore,
+    async panel() {
+      return shell.open(async () => panel(await menu()))
+    },
+    automatic: () => !prefs.hidden && (invalidRegistration || runs.size > 0 || errors.size > 0),
+    async close() {
+      closed = true
+      try {
+        await Promise.allSettled([...runs.values()].map((run) => run.close()))
+      } finally {
+        driver.close()
+        await reader.close()
+        ctx.ui.setStatus('orchestrator')
+      }
+    },
+  }
 }
 
 export default function orchestrator(pi: Host) {
   if (process.env.PI_SUBAGENT_CHILD === '1') return
-  let current: Awaited<ReturnType<typeof open>> | undefined
+  let app: ReturnType<typeof coordinator> | undefined
   let busy = false
-  let closed = false
-  function guard(handler: Handler): Handler {
-    return async (args, ctx) => {
-      if (closed || !ctx.hasUI) return
-      if (busy || !ctx.isProjectTrusted()) return ctx.ui.notify('Wait for the current command or check project trust.', 'error')
-      busy = true
-      try { await handler(args.trim(), ctx) }
-      catch (error) { ctx.ui.notify(clean(String(error)), 'error') }
-      finally { busy = false }
+  async function browse(ctx: Context, restoreOnly = false) {
+    if (!ctx.hasUI || busy) return
+    if (!ctx.isProjectTrusted()) return ctx.ui.notify('Check project trust before opening plans', 'error')
+    busy = true
+    try {
+      for (;;) {
+        if (!app) {
+          app = coordinator(pi, ctx)
+          try {
+            await app.restore()
+          } catch (e) {
+            await app.close()
+            app = undefined
+            throw e
+          }
+        }
+        if (restoreOnly || !await app.panel()) return
+        await app.close()
+        app = undefined
+      }
+    } catch (e) {
+      ctx.ui.notify(clean(String(e)), 'error')
+    } finally {
+      busy = false
     }
   }
-  pi.registerCommand('execute', { description: 'Preview and bind a plan: /execute <README.md> [integration-branch]', handler: guard(async (args, ctx) => {
-    if (current) throw Error('Use /execution or close the current run first')
-    const [path, integrationBranch, extra] = args.split(/\s+/)
-    if (!path || extra) throw Error('Usage: /execute <README.md> [integration-branch]')
-    const source = { cwd: git(ctx.cwd, 'rev-parse', '--show-toplevel'), path: resolve(ctx.cwd, path), integrationBranch }
-    const plan = reviewPlan(source)
-    const lines = [plan.cwd, plan.path, `${plan.target} at ${plan.head}`, ...plan.packages.flatMap(p => [
-      `${p.id} ${p.title}${p.blockers.length ? ` after ${p.blockers.join(', ')}` : ''}`,
-      ...p.tasks.map(t => `  ${t.id} ${t.title} · ${t.doneWhen}`),
-    ])]
-    if (!await ctx.ui.confirm('Bind this plan? Shared notes and package descriptions go to specialists as context only. No agents or worktrees yet.', clean(lines.join('\n'))) || closed) return
-    current = await open(pi, ctx, source, plan.fingerprint)
-    if (closed) return current.close()
-    ctx.ui.notify(usage, 'info')
-    await current.inspect()
-  }) })
-  pi.registerCommand('execution', { description: usage, handler: guard(async (args, ctx) => {
-    if (!current) throw Error('First use /execute <README.md>')
-    if (args === 'close') {
-      await current.close()
-      current = undefined
-      ctx.ui.notify('Detached; existing agents are not stopped.', 'info')
-    } else await current.command(args)
-  }) })
-  pi.on('session_shutdown', async () => { closed = true; await current?.close(); current = undefined })
+  pi.registerShortcut('alt+o', { description: 'Open plans', handler: browse })
+  pi.registerShortcut('ctrl+shift+o', { description: 'Orchestration sidebar', handler: browse })
+  pi.registerCommand('orchestrations', { description: 'Open project orchestration sidebar', handler: (_, ctx) => browse(ctx) })
+  pi.on('session_start', async (_, ctx) => {
+    if (!ctx.hasUI || !ctx.isProjectTrusted()) return
+    try {
+      const project = projectAt(ctx.cwd)
+      const label = '  ▸ Open plans   Alt+O  ·  Ctrl+Shift+O'
+      ctx.ui.setWidget?.('orchestrator-launcher', () => ({
+        invalidate() {},
+        render: (width) => ['\x1b[38;5;81m' + truncateToWidth(label, width) + '\x1b[0m'],
+        handleMouse(event) {
+          if (event.type !== 'click' || event.button !== 'left' || event.x >= label.length) return
+          void browse(ctx)
+          return { handled: true }
+        },
+      }))
+      if (!project.registered(() => {}).length) return
+    } catch {
+      return
+    }
+    await browse(ctx, true)
+    if (app?.automatic())
+      setTimeout(() => {
+        if (app) void browse(ctx)
+      }, 100)
+  })
+  pi.on('session_shutdown', async (_, ctx) => {
+    ctx.ui.setWidget?.('orchestrator-launcher', undefined)
+    const old = app
+    app = undefined
+    await old?.close()
+  })
 }

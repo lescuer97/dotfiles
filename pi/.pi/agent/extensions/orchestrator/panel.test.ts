@@ -1,0 +1,283 @@
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { testCheckout } from './test-fixture.ts'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import type { TUI, TuiMouseEvent } from '@earendil-works/pi-tui'
+import { git } from './binding.ts'
+import type { Host, Context } from './host.ts'
+import orchestrator from './index.ts'
+import { projectAt } from './project.ts'
+import { object } from './rpc.ts'
+import { inspectExecution } from './scheduler.ts'
+
+test('sidebar discovers, cancels, provisions and restores a plan without launching a specialist', async (t) => {
+  const { temp, cwd } = testCheckout(t)
+  const previous = process.env.PI_CODING_AGENT_DIR
+  process.env.PI_CODING_AGENT_DIR = join(temp, 'agent')
+  t.after(() => {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previous
+  })
+  const folder = join(cwd, '.scratch', 'demo')
+  mkdirSync(folder, { recursive: true })
+  const path = join(folder, 'README.md')
+  writeFileSync(path, '# Demo plan\n## WP1 — Search\n- [ ] T1 — Find records\n  - Done when: A record appears\n')
+  const project = projectAt(cwd)
+  const trees = () => git(cwd, 'worktree', 'list', '--porcelain').match(/^worktree /gm)?.length
+  const prompts: string[] = []
+  const failures: string[] = []
+  const screens: string[] = []
+  const pending: string[] = []
+  const requests: unknown[] = []
+  let launcher: import('@earendil-works/pi-tui').Component | undefined
+  let confirmNext = false
+  let launch = ''
+  let mounts = 0
+  const ctx: Context = {
+    cwd,
+    hasUI: true,
+    isProjectTrusted: () => true,
+    sessionManager: { getSessionId: () => 'test', getBranch: () => [] },
+    ui: {
+      setWidget(_, factory) {
+        launcher = factory?.()
+      },
+      async confirm(title) {
+        prompts.push(title)
+        return false
+      },
+      notify(message, kind) {
+        if (kind === 'error') failures.push(message)
+      },
+      async select(title) {
+        failures.push(title)
+        return undefined
+      },
+      async input() {
+        return undefined
+      },
+      async editor() {
+        return undefined
+      },
+      setStatus() {},
+      async custom(factory) {
+        mounts++
+        return new Promise((resolve, reject) => {
+          const tui = { terminal: { rows: 35 }, requestRender() {
+            queueMicrotask(() => {
+              try {
+                const lines = view.render(115)
+                const screen = lines.join('\n')
+                if (/Opening plans…|Working…/.test(screen)) {
+                  pending.push(screen)
+                  view.handleInput!('\r') // repeated Enter must not submit the next prompt
+                  return
+                }
+                screens.push(screen)
+                if (screen.includes('DECISION')) {
+                  if (!screen.includes('› Confirm')) {
+                    failures.push(screen)
+                    view.handleInput!('\x1b')
+                    return
+                  }
+                  prompts.push(screen)
+                  launch = confirmNext ? '› Confirm' : '› Cancel'
+                  confirmNext = false
+                }
+                if (!launch) return view.handleInput!('\x1b')
+                const label = launch
+                launch = ''
+                const y = lines.findIndex((line, i) => i > 0 && line.includes(label))
+                assert.ok(y > 0)
+                view.handleMouse!({ type: 'click', button: 'left', x: 8, y } as TuiMouseEvent)
+              } catch (e) { reject(e) }
+            })
+          } } as unknown as TUI
+          const view = factory(tui, {}, {}, resolve)
+        })
+      },
+    },
+  }
+  function session() {
+    const listeners = new Map<string, (value: unknown) => void>()
+    const hooks = new Map<string, (event: unknown, ctx: Context) => Promise<void>>()
+    let shortcut!: (ctx: Context) => Promise<void>
+    const host: Host = {
+      events: {
+        on(key, fn) {
+          listeners.set(key, fn)
+          return () => listeners.delete(key)
+        },
+        emit(_, value) {
+          const { requestId, method } = object(value)
+          requests.push(method)
+          if (method === 'spawn') {
+            listeners.get('subagents:rpc:v1:reply:' + requestId)!({
+              version: 1, requestId, success: false,
+              error: { code: 'execution_failed', message: 'Active async run capacity exhausted: 8/8 used.' },
+            })
+            return
+          }
+          assert.equal(method, 'ping')
+          listeners.get('subagents:rpc:v1:reply:' + requestId)!({
+            version: 1,
+            requestId,
+            success: true,
+            data: {
+              session: { sessionId: 'test' },
+              capabilities: { asyncSpawn: true, processTerminalProof: { version: 1 } },
+            },
+          })
+        },
+      },
+      registerCommand() {},
+      registerShortcut(key, options) {
+        if (key === 'ctrl+shift+o') shortcut = options.handler
+      },
+      on(key, fn) {
+        hooks.set(key, fn)
+      },
+    }
+    orchestrator(host)
+    return {
+      start: () => hooks.get('session_start')!({}, ctx),
+      open: () => shortcut(ctx),
+      close: () => hooks.get('session_shutdown')!({}, ctx),
+    }
+  }
+  const first = session()
+  try {
+    await first.start()
+    assert.equal(screens.length, 0)
+    assert.match(launcher!.render(80)[0], /Open plans.*Alt\+O/)
+    launch = 'Approve plan'
+    await first.open()
+    assert.deepEqual(failures, [])
+    assert.match(screens[0], /Demo plan/)
+    assert.match(pending[0], /Opening plans…/)
+    assert.match(pending[1], /Approve plan[\s\S]*Working…/)
+    assert.equal(trees(), 1)
+    assert.deepEqual(project.registered(), [])
+    assert.equal(prompts.length, 0)
+    assert.equal(mounts, 1)
+    assert.equal(trees(), 1)
+    assert.deepEqual(requests, [])
+    assert.deepEqual(project.registered(), [])
+    assert.match(screens.at(-1)!, /READY · 1/)
+    assert.doesNotMatch(screens.at(-1)!, /Approve plan/)
+  } finally {
+    await first.close()
+  }
+  const ready = session()
+  try {
+    await ready.start()
+    // A transient registration failure should block dispatch only while it exists.
+    const orphan = join(project.directory, 'f'.repeat(64))
+    mkdirSync(orphan)
+    writeFileSync(join(orphan, 'source.json'), '{}')
+    launch = 'Start & run'
+    await ready.open()
+    assert.match(failures.pop()!, /Restore or reconcile interrupted plans/)
+    assert.equal(trees(), 1)
+    rmSync(orphan, {recursive:true})
+    launch = 'Start & run'
+    await ready.open()
+    assert.deepEqual(failures, [])
+    assert.equal(prompts.length, 0)
+    assert.equal(trees(), 3)
+    assert.equal(project.registered().length, 1)
+    assert.match(screens.at(-1)!, /Find records/)
+  } finally {
+    await ready.close()
+  }
+  const restored = session()
+  try {
+    await restored.start()
+    await restored.open()
+    assert.deepEqual(failures, [])
+    assert.match(screens.at(-1)!, /View diff/)
+    assert.equal(trees(), 3)
+    assert.deepEqual(requests, ['ping','spawn'])
+    const state = await inspectExecution(project.location({ cwd, path }))
+    assert.deepEqual(
+      state.workspaces.map((w) => w.packageId),
+      ['WP1'],
+    )
+    assert.deepEqual(state.attempts, [])
+    const previous = project.location({ cwd, path })
+    const replacement = '# Replacement\n## WP1 — Offline\n- [ ] T1 — Read books\n  - Done when: Offline reading works\n'
+    writeFileSync(path, replacement)
+    writeFileSync(join(state.workspaces[0].cwd, 'unfinished'), 'keep')
+    await restored.open()
+    assert.match(screens.at(-1)!, /Changed · Replacement/)
+    await restored.close()
+    const changed = session()
+    await changed.start()
+    launch = 'Cancel old'
+    await changed.open()
+    assert.deepEqual(failures, [])
+    assert.equal(project.location({ cwd, path }), previous)
+    assert.equal(project.registered().length, 1)
+    assert.equal(trees(), 3)
+    assert.match(prompts[0], /Cancel old run and use this README/)
+    confirmNext = true
+    launch = 'Cancel old'
+    await changed.open()
+    assert.notEqual(project.location({ cwd, path }), previous)
+    assert.deepEqual(project.registered(), [])
+    assert.match(screens.at(-1)!, /Read books/)
+    assert.match(screens.at(-1)!, /Approve plan/)
+    assert.equal(readFileSync(path, 'utf8'), replacement)
+    assert.equal(trees(), 2)
+    assert.equal(readFileSync(join(state.workspaces[0].cwd, 'unfinished'), 'utf8'), 'keep')
+    launch = 'Delete plan'
+    await changed.open()
+    assert.equal(readFileSync(path, 'utf8'), replacement)
+    assert.match(prompts[2], /Delete this draft/)
+    confirmNext = true
+    launch = 'Delete plan'
+    await changed.open()
+    assert.equal(existsSync(path), false)
+    assert.equal(project.discover().length, 0)
+    await changed.close()
+    assert.equal(prompts.length, 4)
+  } finally {
+    await restored.close()
+  }
+})
+
+test('agent updates share one pending sidebar refresh and discard stale rows', async () => {
+  const { show } = await import('./panel.ts')
+  let refresh: ((poll?: boolean) => void) | undefined
+  let close!: () => void
+  let renders = 0
+  const tui = { terminal: { rows: 20 }, requestRender() { renders++ } } as unknown as TUI
+  const ctx = { ui: {
+    custom<T>(factory: (tui: TUI, theme: unknown, keys: unknown, done: (value: T) => void) => import("@earendil-works/pi-tui").Component) {
+      return new Promise<T>(resolve => {
+        const view = factory(tui, {}, {}, resolve)
+        close = () => view.handleInput!('\x1b')
+      })
+    },
+  } } as unknown as Context
+  const rows = [{ id: 'one', label: 'initial', details: [] }]
+  let loads = 0
+  const page = show(ctx, rows, {}, fn => { refresh = fn }, async () => {
+    const label = String(++loads)
+    return [{ id: 'one', label, details: [] }]
+  })
+  for (let i = 0; i < 10; i++) refresh!()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(loads, 2)
+  assert.equal(renders, 1)
+  assert.equal(rows[0].label, '2')
+  // An unchanged polling signal during a slow scan must not starve it.
+  for (let i = 0; i < 10; i++) refresh!(true)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(loads, 3)
+  assert.equal(rows[0].label, '3')
+  close()
+  await page
+  assert.equal(refresh, undefined)
+})
