@@ -5,44 +5,77 @@ description: Turn grill-me answers, a conversation, or supplied notes into a loc
 
 # Turn a discussion into a plan
 
-Use the conversation directly. `grill-me` is optional; don't repeat the interview. Check relevant code, project terminology (`CONTEXT.md` or `CONTEXT-MAP.md`) and existing decisions when they affect the breakdown. Distinguish agreed decisions from suggestions. Ask only if a missing answer would materially change the plan; otherwise note the open question.
+Use the conversation directly. If the user already answered planning questions, use those answers. Check relevant code, tests, project terminology (`CONTEXT.md` or `CONTEXT-MAP.md`) and prior decisions. Trace the current behavior from its entry point to the output before specifying the change. Separate agreed decisions from suggestions.
 
-Write one file at `.scratch/<feature-slug>/README.md` in the project root. Use a short lowercase, hyphenated slug. Start with the intended outcome and why it matters. Include only relevant terms, decisions and their rationale, scope exclusions, or open questions. Don't create separate specs, tickets, glossaries or ADRs.
+Name existing files, functions, commands and data fields only when verified. Label proposed additions as new. If evidence is missing, identify what to inspect and what decision it will settle. Ask only when the answer would materially change the plan.
 
-## Break down the work
+Write one file at `.scratch/<feature-slug>/README.md` in the project root. Use a short lowercase, hyphenated slug. Start with the intended outcome and why it matters. Put shared requirements, decisions, exclusions and unresolved questions here. Keep the plan self-contained. Don't create separate specs, tickets, glossaries or ADRs.
 
-- **Work package (WP1, WP2, …):** group related tasks into one change a human could review as a single merge request in one worktree. Split independent outcomes, not technical layers. One package is enough for a small change.
-- **Task (T1, T2, …):** give each task a short, plain-language title that says what changes and for whom. A reader who missed the discussion should understand the scope and how to verify it from the task alone. Use one sentence for the outcome and a concrete `Done when` check. Add a brief scope boundary only if needed.
-- **Size by outcome, not by file or step.** Keep the implementation and tests for one behavior together, even across layers. Split a task when it bundles changes that could be accepted independently. Combine steps that only make sense together. For example, “Save a named search” includes storing the filters and testing persistence; “Delete a saved search” is a separate task.
-- Number tasks consecutively across the entire plan, never restarting per package. Put prerequisites first and cite direct blockers by task ID, even across packages. Omit the blocker line when none exist.
-- When revising, read the existing plan first. Preserve task and package IDs, completion marks and user notes. Give new tasks the next unused number, even when inserting them earlier. Don't overwrite an unrelated plan.
+## Work packages
+
+Give each package one outcome that a human can review as a single pull request in one worktree. Keep related implementation and tests together across layers. Split packages when their outcomes can ship independently. One package is enough for a small change.
+
+Use a short outcome heading. Before the first checkbox, write a compact brief covering these points in concrete terms.
+
+- **Deliverable.** Describe the current behavior, what changes and who can use the result. Name the artifact, interface or observable behavior the package delivers.
+- **Scope.** Identify the relevant modules, entry points and tests. Explain what to reuse, what to change and which adjacent behavior must stay intact.
+- **Contracts.** Name the inputs, output shape, failure behavior and invariants shared by tasks. When a package depends on earlier work, name the exact capability it consumes and what it provides to the next package.
+- **Review.** Give the reviewer a realistic end-to-end scenario, expected result and evidence to inspect. Include a meaningful failure or regression case. Explain how to tell the package is complete even if every checkbox is ticked.
+
+Use only details that affect implementation or review. Put shared facts here once. Every task in the package receives this brief.
+
+## Tasks
+
+Each task owns one independently verifiable behavior and its tests. Give the implementer enough detail to act with only the shared context, package brief and this task. Sibling tasks provide context. Keep each instruction self-contained without relying on the original conversation.
+
+- Start with a concrete verb and target. Name the location or symbol to change, the triggering input, the operation to perform and the resulting output or state transition. A short second sentence on the same line can specify the edge case, constraint or test to add.
+- Specify only the implementation decisions that matter. Include exact field names, units, defaults, ordering, error handling or compatibility requirements when relevant. Avoid vague instructions like “handle errors” or “add tests”. Say which error, what must happen and what must remain unchanged.
+- Give each task a reproducible `Done when` check. State the setup or fixture, action, expected value or visible result and where to observe it. Include a boundary case when it changes the implementation. Name the focused test or verified command when available. Describe the check as expected work, never as a result already obtained.
+- Split a task if part of it can pass or fail independently and deliver a separate outcome. Keep inseparable steps together. A task should never require guessing what “as discussed”, “finish the integration” or “works correctly” means.
+- For a new plan, number tasks consecutively across all packages. Put prerequisites first. List only direct blockers by task ID, including across packages. Explain the required input in the task or package brief. Omit the blocker line when there are none.
 
 ## Execution format
 
-Use the exact heading, checkbox and field syntax below. Keep each task title, `Blocked by` list and `Done when` check on one line each. Put shared requirements in the introduction, and ownership or package constraints between the `## WPn — Title` heading and its first task. Use ordinary `##` headings for supplementary notes outside packages. Do not put free-form prose between tasks.
+Use the exact heading, checkbox and field syntax below. Keep the task instruction, optional `Blocked by` list and mandatory `Done when` check on one line each. Put package details before the first task. Do not insert extra fields, nested checklists or free-form prose between tasks. Use ordinary `##` headings for supplementary notes outside packages.
 
-Each specialist receives shared context, its package description and its own task, not the entire plan. Include essential contracts directly; uncommitted files are absent from new worktrees. Express dependencies with task IDs, not just prose. Cross-package blockers require reviewed, explicitly approved local integration before dependent worktrees can start. Notes never authorize commits, merges or publication.
+Each package uses one worktree. Uncommitted files in the original checkout will be absent. Cross-package blockers require reviewed, explicitly approved local integration before dependent worktrees can start. Notes never authorize commits, merges or publication.
+
+When revising, read the existing plan first. Preserve package and task IDs, completion marks, user notes and unaffected scope. Give new tasks the next unused number, even when inserting them earlier. Don't overwrite an unrelated plan.
 
 ## Example README
 
 ```markdown
 # Saved searches
 
-Let people reopen a search without rebuilding its filters. Sharing is out of scope.
+Let a signed-in user return to a filtered catalog without rebuilding the query. Saved searches are private. Sharing and renaming are out of scope.
 
-## WP1 — Save and reopen a search
+## WP1 — Save and reopen a filtered catalog
 
-- [ ] T1 — Save the current filters under a name.
-  - Done when: the named search is still listed after signing out and back in.
-- [ ] T2 — Reopen a saved search.
+**Deliverable.** The catalog currently loses filters on navigation. Add a named search list that survives a new session.
+
+**Scope and contract.** Reuse the catalog filter serializer and the authenticated preferences store. Add a saved-search record with a stable ID, trimmed name and a snapshot of the filter values. Scope reads and writes to the signed-in user. Leave the existing search ranking unchanged.
+
+**Review.** Save “Red shoes” with color red and size 42. Sign out, sign back in and reopen it. The controls and results must match the saved query. A second account must see no saved entry.
+
+- [ ] T1 — In the catalog filter panel, add Save search and persist a copy of the serialized filters under the trimmed name. Reject a blank name inline before writing.
+  - Done when: In the preferences integration test, save “ Red shoes ” with size 42, then change the active size to 40. Reloading lists one “Red shoes” record with size 42. Submitting spaces makes no write.
+- [ ] T2 — In the saved-search list, load the selected record by ID for the current user, replace the active filters and trigger one catalog refresh. Leave the query untouched if the record is unavailable.
   - Blocked by: T1
-  - Done when: reopening restores the saved filters and refreshes the results.
+  - Done when: With a blue filter active, reopen “Red shoes”. The catalog test observes one request for red and size 42 with no blue filter. An unknown ID shows an unavailable message and sends no search request.
 
-## WP2 — Remove saved searches
+## WP2 — Delete one saved search
 
-- [ ] T3 — Delete a saved search from the list.
-  - Blocked by: T1
-  - Done when: the deleted search stays gone after reload and other searches remain.
+**Deliverable.** Let the owner remove an obsolete saved search without changing the open catalog.
+
+**Scope and contract.** Use WP1’s saved-search list, stable ID and owner-scoped store. Change the list and deletion operation only. Preserve the active filters and every other record.
+
+**Review.** With two saved searches, remove one and reload. Only the other remains. A failed deletion must leave both entries available for retry.
+
+- [ ] T3 — Add Delete to each saved-search row. Remove the owner’s record by ID and update the list only after the store succeeds. On failure keep the row and display an inline retry action.
+  - Blocked by: T2
+  - Done when: In the list integration test, fail the first delete of ID A and verify A and B remain. Retry successfully and reload. Only B remains and the active query is unchanged.
 ```
 
-Check that every agreed outcome is covered, IDs are unique, and blockers exist without cycles. Report the README path, package and task counts, and any unresolved decisions. Stop at planning: don't publish issues, create worktrees, commit or implement.
+Before saving, read each task with its package brief and hide the sibling tasks. Could a fresh worker locate the change and implement it? Could a different verifier reproduce the check and identify a wrong result? Rewrite any task that fails either test. Check that the task checks collectively demonstrate the package outcome, every agreed outcome is covered, IDs are unique and dependencies exist without cycles.
+
+Report the README path, package and task counts, and unresolved decisions. Stop after planning. Do not publish issues, create worktrees, commit or implement.

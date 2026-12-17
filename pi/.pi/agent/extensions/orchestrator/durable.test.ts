@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { temporaryDirectory } from './test-fixture.ts'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
@@ -45,8 +43,7 @@ if (process.argv[2] === 'interrupt') {
   await assert.rejects(withCoordinator(process.argv[3], registry, async () => {}), /Coordinator already running/)
 } else {
   test('resume the second phase after process loss and exclude competing coordinators', async t => {
-    const dir = mkdtempSync(join(tmpdir(), 'pi-durable-test-'))
-    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const dir = temporaryDirectory(t)
     const interrupted = child('interrupt', dir)
     assert.equal(interrupted.status, 77, interrupted.stderr)
     const [rawId, marker] = interrupted.stdout.trim().split('\n')

@@ -17,19 +17,21 @@ export function parsePlan(markdown: string): Package[] {
   const packages: Package[] = []
   const shared: string[] = []
   const owners = new Map<string, Package>()
+  let milestone = ''
   let pkg: Package | undefined
   let task: Task | undefined
   for (const [index, raw] of markdown.split('\n').entries()) {
     const line = raw.trim()
     if (!line) continue
-    const heading = line.match(/^## (WP[1-9]\d*) [—–-] (\S.*)$/)
+    const heading = line.match(/^#{2,3} (WP[1-9]\d*) [—–-] (\S.*)$/)
     const item = line.match(/^- \[[ xX]\] (T[1-9]\d*) [—–-] (\S.*)$/)
     const check = line.match(/^- Done when: (\S.*)$/)
     const deps = line.match(/^- Blocked by: (T[1-9]\d*(?:, *T[1-9]\d*)*)$/)
     if (heading) {
       const [, id, title] = heading
       if (packages.some(p => p.id === id)) throw Error(`Duplicate ${id}`)
-      pkg = { id, title, context: '', tasks: [], blockers: [] }
+      const context = milestone ? milestone + '\n' : ''
+      pkg = { id, title, context, tasks: [], blockers: [] }
       packages.push(pkg)
       task = undefined
     } else if (item && pkg) {
@@ -44,9 +46,14 @@ export function parsePlan(markdown: string): Package[] {
       task.blockers = deps[1].split(/, */)
     } else if (/^#{1,6}\s*WP|^[-*+]\s*(\[|T\d|Blocked by|Done when)/i.test(line)) {
       throw Error(`Unexpected plan syntax at line ${index + 1}: ${line}`)
-    } else if (line.startsWith('## ')) {
+    } else if (/^\*\*Gate:\*\*\s+\S/.test(line) && task?.doneWhen) {
+      // Preserve the gate for reviewers. Explicit task dependencies control execution.
       pkg = task = undefined
       shared.push(line)
+    } else if (line.startsWith('## ')) {
+      pkg = task = undefined
+      milestone = /^## Milestone\s+\d+\b/i.test(line) ? line : ''
+      if (!milestone) shared.push(line)
     } else if (task) {
       throw Error(`Unexpected plan syntax at line ${index + 1}: ${line}`)
     } else if (pkg) pkg.context += `${line}\n`
