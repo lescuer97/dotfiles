@@ -61,8 +61,25 @@ if scenario == "cancel" then
 	expect("launch checkout")
 	return
 end
+if scenario == "oversized" then
+	local text = string.rep("猫", 22000)
+	api.nvim_buf_set_lines(0, 0, -1, false, { text })
+	keys("<CR>")
+	expect("oversized")
+	assert(vim.bo.modifiable and api.nvim_get_current_line() == text)
+	keys("<Esc>")
+	return
+end
 keys("iPlease fix<CR><CR>")
-if scenario == "package" or scenario == "forward" then
+if scenario == "offline" or scenario == "uncertain" or scenario == "stale" or scenario == "disappears" then
+	expect(scenario == "uncertain" and "No acknowledgement" or "Comment not sent")
+	assert(api.nvim_get_current_win() == win)
+	assert(vim.bo.modifiable and api.nvim_get_current_line() == "Please fix")
+	api.nvim_buf_set_lines(0, 0, -1, false, { "Please fix!" })
+	assert(api.nvim_get_current_line() == "Please fix!")
+	keys("<Esc>")
+	assert(api.nvim_get_current_win() == source)
+elseif scenario == "package" or scenario == "forward" then
 	expect("Added to orchestrator draft")
 	assert(api.nvim_get_current_win() == source)
 else

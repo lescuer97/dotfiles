@@ -132,7 +132,7 @@ test('review five selections in three Neovim windows and submit one edited chat'
     keys(panes.WP1, 'ggV', 'Space', 'oc')
     await visible(panes.WP1, /Enter send/)
     keys(panes.WP1, 'Unsent', 'Enter')
-    await visible(panes.WP1, /No acknowledgement/)
+    await visible(panes.WP1, /Comment not sent/)
     keys(panes.WP1, ' edited')
     await visible(panes.WP1, /Unsent edited/)
   } finally {

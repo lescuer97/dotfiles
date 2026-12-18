@@ -88,6 +88,7 @@ export function createBroker(orchestratorId: string, checkout: (packageId?: stri
     actions: {
       ping(ctx: Context) {
         check(ctx.params)
+        if (Object.keys(object(ctx.params)).length !== 1) throw Error('Invalid ping')
         return { online: true }
       },
       comment(ctx: Context) {
@@ -102,7 +103,9 @@ export function createBroker(orchestratorId: string, checkout: (packageId?: stri
           const block = formatComment(ctx.params, cwd)
           const suffix = (draft.text ? '\n\n' : '') + block
           draft.text += suffix
-          broker.localBus.emit('draft.append', suffix)
+          // A closed editor cannot undo the append. A rejection would invite duplicates.
+          try { broker.localBus.emit('draft.append', suffix) }
+          catch { /* Reopening the draft reads the committed text. */ }
           return { accepted: true }
         }))
       },

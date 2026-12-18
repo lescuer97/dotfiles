@@ -5,8 +5,26 @@ local function warn(message)
 	vim.notify(message, vim.log.levels.WARN)
 end
 
+local function matches(message, data)
+	if type(data) ~= "table" or vim.tbl_count(data) ~= 4 then
+		return false
+	end
+	if
+		data.requestId ~= message.requestId
+		or data.action ~= message.action
+		or data.orchestratorId ~= message.orchestratorId
+	then
+		return false
+	end
+	local field = message.action == "orchestrator.ping" and "online" or "accepted"
+	return data[field] == true or (type(data.error) == "string" and data.error ~= "")
+end
+
+local unavailable = "Comment not sent. Check :OrchestratorStatus or reopen Neovim from Pi."
+
 -- One request per pipe. Never retry a comment after a lost acknowledgement.
 local function request(path, message, done)
+	message.requestId = ("%d-%d"):format(uv.os_getpid(), uv.hrtime())
 	local ok, frame = pcall(vim.json.encode, message)
 	if not ok or #frame >= 65536 then
 		return done(nil, "Invalid or oversized request (64 KiB maximum)")
@@ -15,27 +33,28 @@ local function request(path, message, done)
 	local pipe, timer = uv.new_pipe(false), uv.new_timer()
 	local reply = ""
 	local notify = vim.schedule_wrap(done)
-	local function finish(result)
+	local function finish(result, err)
 		if pipe:is_closing() then
 			return
 		end
 		timer:close()
 		pipe:close()
-		notify(result)
+		notify(result, err)
 	end
 	timer:start(5000, 0, finish)
 	local connecting = pipe:connect(path, function(err)
 		if err or pipe:is_closing() then
-			return finish()
+			return finish(nil, unavailable)
 		end
 		pipe:read_start(function(read_err, chunk)
 			if read_err or not chunk or #reply + #chunk > 65536 then
 				return finish()
 			end
 			reply = reply .. chunk
-			if reply:find("\n", 1, true) then
+			local newline = reply:find("\n", 1, true)
+			if newline then
 				local valid, data = pcall(vim.json.decode, reply)
-				finish(valid and type(data) == "table" and data or nil)
+				finish(valid and newline == #reply and matches(message, data) and data or nil)
 			end
 		end)
 		pipe:write(frame .. "\n", function(write_err)
@@ -45,8 +64,12 @@ local function request(path, message, done)
 		end)
 	end)
 	if not connecting then
-		finish()
+		finish(nil, unavailable)
 	end
+end
+
+local function ping(path, id, done)
+	request(path, { action = "orchestrator.ping", orchestratorId = id }, done)
 end
 
 local function capture(root, opts)
@@ -119,7 +142,7 @@ local function compose(path, message)
 			return warn("Enter a comment")
 		end
 		vim.bo[buf].modifiable = false
-		request(path, message, function(reply, err)
+		local function received(reply, err)
 			if not api.nvim_win_is_valid(win) or api.nvim_win_get_buf(win) ~= buf then
 				return
 			end
@@ -128,8 +151,20 @@ local function compose(path, message)
 				vim.notify("Added to orchestrator draft")
 			else
 				vim.bo[buf].modifiable = true
-				warn(err or (reply and "Comment rejected" or "No acknowledgement. Check the draft before retrying."))
+				local reason = reply and "Comment rejected. Check the selection and work package."
+					or "No acknowledgement. Check the draft before retrying."
+				warn(err or reason)
 			end
+		end
+		-- Verify the destination before sending any selected text.
+		ping(path, message.orchestratorId, function(reply)
+			if not api.nvim_win_is_valid(win) or api.nvim_win_get_buf(win) ~= buf then
+				return
+			end
+			if not reply or not reply.online then
+				return received(nil, unavailable)
+			end
+			request(path, message, received)
 		end)
 	end
 	vim.keymap.set({ "n", "i" }, "<CR>", send, { buffer = buf })
@@ -144,7 +179,7 @@ end
 function M.setup(id, path, package_id)
 	local root = uv.cwd() .. "/"
 	api.nvim_create_user_command("OrchestratorStatus", function()
-		request(path, { action = "orchestrator.ping", orchestratorId = id }, function(reply)
+		ping(path, id, function(reply)
 			vim.notify(reply and reply.online == true and "Orchestrator online" or "Orchestrator offline")
 		end)
 	end, {})

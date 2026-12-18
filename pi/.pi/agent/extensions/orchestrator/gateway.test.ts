@@ -5,7 +5,10 @@ import { test, type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { ServiceBroker } from 'moleculer'
 import { gateway } from './gateway.ts'
-import { socketRequest } from './test-fixture.ts'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { createBroker } from './broker.ts'
+import { socketRequest, temporaryDirectory } from './test-fixture.ts'
 import { listenSocket } from './socket.ts'
 
 async function fixture(t: TestContext, timeoutMs?: number, latency = 0) {
@@ -65,4 +68,40 @@ test('a complete request can wait for the broker beyond the read deadline', asyn
   const { calls, send } = await fixture(t, 50, 100)
   assert.deepEqual(await send(ping + '\n'), { online: true })
   assert.equal(calls.length, 1)
+})
+
+test('bad envelopes and stale targets leave the draft intact and the next request still works', async t => {
+  const cwd = temporaryDirectory(t)
+  writeFileSync(join(cwd, 'file'), 'x')
+  const { broker, draft } = createBroker('A', async id => {
+    if (id) throw Error('private checkout details')
+    return cwd
+  })
+  await broker.start()
+  const listener = await listenSocket(gateway(broker))
+  t.after(async () => { await listener.close(); await broker.stop() })
+  const send = (value: unknown) => socketRequest(listener.path, JSON.stringify(value) + '\n')
+  const target = { action: 'orchestrator.ping', orchestratorId: 'A', requestId: 'req-1' }
+  const note = { ...target, action: 'orchestrator.comment', file: { name: 'file', path: 'file' },
+    selection: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 2, text: 'x' }, comment: 'Keep' }
+  draft.text = 'Prior'
+  for (const bad of [false, [], 'ping', {}, { ...target, comment: 'wrong action' },
+    ...[null, 1, [], {}, '', ' ', 'x'.repeat(129)].map(requestId => ({ ...note, requestId })),
+    ...[null, 1, [], {}, '', 'B', undefined].map(orchestratorId => ({ ...note, orchestratorId })),
+    ...[null, 1, [], {}, 'worker.stop', 'project.retire', 'orchestrator.ping'].map(action => ({ ...note, action })),
+    { ...note, packageId: 'WP999' }, { ...note, packageId: ['WP1'] }, { ...note, file: [] },
+    { ...note, selection: null }, { ...note, comment: true }, { ...note, accepted: true },
+    { ...note, selection: { ...note.selection, endLine: 5 } }, { ...note, file: { ...note.file, cwd } }]) {
+    const reply = await send(bad)
+    assert.equal(typeof reply.error, 'string', JSON.stringify(bad))
+    assert.doesNotMatch(JSON.stringify(reply), /private checkout|Keep/)
+    assert.equal(draft.text, 'Prior')
+  }
+  assert.deepEqual(await send(target), { ...target, online: true })
+  draft.onAppend(() => { throw Error('closed editor') })
+  assert.deepEqual(await send({ ...note, requestId: 'req-2' }),
+    { ...target, action: note.action, requestId: 'req-2', accepted: true })
+  assert.equal(draft.text.split('Keep').length, 2)
+  await broker.stop()
+  assert.ok((await send(target)).error)
 })

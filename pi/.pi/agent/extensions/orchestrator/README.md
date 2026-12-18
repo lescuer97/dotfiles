@@ -48,6 +48,12 @@ Start Pi inside tmux with both `nvim` and `lazygit` on PATH and this repository'
 2. Select characters or whole lines and press **Space o c** or run `:OrchestratorComment` on the selection. Type a comment. Enter appends it to the draft and Escape cancels. If acknowledgement is lost, check the draft before retrying.
 3. Return to **Chat with orchestrator** in the owning Pi dashboard. General and package comments appear together with the file, range and selected text. Edit the draft and press Enter to submit once. Escape keeps the draft until the run closes.
 
+Before sending selected text, Neovim checks that the socket answers a ping for this orchestrator. Each reply must match the request ID, orchestrator ID and action. This catches stale windows and mismatched replies. It does not authenticate a process that can impersonate the socket.
+
+- **Comment not sent** means the connection check failed. The note stays editable. Check `:OrchestratorStatus`. After upgrading Pi, run `/reload` in the coordinator and reopen Neovim from the dashboard.
+- **Comment rejected** means Pi declined the request. Check that the selected file still belongs to the package.
+- **No acknowledgement** means the note may already be in the draft. Check the draft before sending it again. Neovim never resends automatically.
+
 The launcher passes `PI_ORCHESTRATOR_ID` and `PI_ORCHESTRATOR_SOCKET` to the editor process and sets `PI_WORK_PACKAGE_ID` for package windows only. Reopen Neovim from the dashboard after a coordinator restart.
 
 ## GitHub draft pull requests
@@ -132,6 +138,8 @@ Editing a dotfiles worktree does not necessarily update the active extension. Co
 ## Verification
 
 Run `npm run typecheck` and `npm test`. Tests use temporary repositories, Pi fixtures and local loopback port allocation. No provider credentials are required.
+
+From this directory, run `node --test gateway.test.ts rpc.test.ts chat.test.ts ../../../../../nvim/tests/orchestrator.test.mjs` to exercise failed connections, malformed requests, mismatched replies and worker receipts against temporary local fixtures.
 
 Run `npm run smoke:neovim` from this extension directory for the full review flow. It needs tmux, Lazygit, Neovim and the dotfiles' Neovim plugins installed. It uses a private tmux server, temporary checkouts, this checkout's Neovim config and a stub Pi responder.
 
