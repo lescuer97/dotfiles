@@ -1,8 +1,8 @@
 ---
 name: debug
 description: Reproduce failures, isolate root causes and run authorized tests, builds or browser checks. Diagnose by default; fix only when explicitly requested.
-model: openai/gpt-6.1-sol
-thinking: high
+model: openai/gpt-6.3-astra
+thinking: medium
 advertise: true
 systemPromptMode: append
 inheritProjectContext: true

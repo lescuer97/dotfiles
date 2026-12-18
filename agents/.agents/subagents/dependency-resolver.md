@@ -1,7 +1,7 @@
 ---
 name: dependency-resolver
 description: Acquire and verify explicitly requested project-local dependency inputs
-model: openai/gpt-6.1-sol
+model: openai/gpt-6.3-astra
 thinking: medium
 advertise: false
 systemPromptMode: append

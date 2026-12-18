@@ -2,7 +2,7 @@
 name: security
 description: Assess trust boundaries, access controls and sensitive data handling in authorized code. Return prioritized risks and mitigations without edits or active testing.
 mode: subagent
-model: numes/uniboshi/kimi-k3-abliterated-v1
+model: numes/dealignai/deepseek-v4.1-flash-uncensored-fp8
 permission:
   edit: deny
   shell: deny
