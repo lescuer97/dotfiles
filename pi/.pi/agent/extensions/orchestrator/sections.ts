@@ -10,10 +10,9 @@ type Item = {
   attention?: Row[]
 }
 
-const groups: [Item['phase'] | 'queue' | 'attention', string, Row['tone'], string][] = [
+const groups: [Item['phase'] | 'queue', string, Row['tone'], string][] = [
   ['review', 'PLAN REVIEW', 'accent', 'Inspect the proposed packages, dependencies and acceptance checks.'],
   ['ready', 'READY', 'accent', 'Approved plans waiting to start.'],
-  ['attention', 'NEEDS ATTENTION', 'warn', 'Inspect blockers and decide how to continue each package.'],
   ['queue', 'NEEDS REVIEW', 'warn', 'Open plan chat or inspect each package before local integration.'],
   ['running', 'RUNNING', 'accent', 'Inspect progress and guide active specialists.'],
   ['paused', 'PAUSED', 'warn', 'Inspect interrupted work before resuming execution.'],
@@ -21,21 +20,36 @@ const groups: [Item['phase'] | 'queue' | 'attention', string, Row['tone'], strin
   ['archived', 'ARCHIVED', 'muted', 'Browse past orchestration history.'],
 ]
 
+function planRows({ key, title, rows, attention }: Item): Row[] {
+  if (!attention || !rows.length) return rows
+  const [header, ...rest] = rows
+  const group: Row = {
+    id: key + ':attention', label: 'NEEDS ATTENTION · ' + attention.length, level: 1,
+    tone: attention.length ? 'warn' : 'muted',
+    details: [title, '', ...(attention.length ? attention.map(row => row.label) : ['No outstanding findings.'])],
+  }
+  return [header, group, ...attention.map(row => ({ ...row, level: 2 })), ...rest]
+}
+
 export function sections(items: Item[], findings: import('./health.ts').Finding[] = []): Row[] {
-  return groups.flatMap(([phase, label, tone, description]) => {
+  const rows: Row[] = []
+  if (findings.length) {
+    rows.push({ id: 'section:project-health', label: 'PROJECT HEALTH · ' + findings.length,
+      tone: 'warn', details: findings.map(f => f.label) })
+    for (const { id, label, details } of findings)
+      rows.push({ id: 'project:' + id, label, details, level: 1, tone: 'warn' })
+  }
+  for (const [phase, label, tone, description] of groups) {
     const plans = items.filter(item => item.phase === phase)
-    const children = phase === 'attention' ? items.flatMap(item => item.attention ?? []) :
-      phase === 'queue' ? items.flatMap(item => item.reviews) : plans.flatMap(item => item.rows)
-    if (phase === 'attention') for (const finding of findings) {
-      children.push({ ...finding, id: 'project:' + finding.id, tone: 'warn' })
-    }
-    const titles = phase === 'queue' || phase === 'attention' ? children.filter(r => !r.level).map(r => r.label) : plans.map(p => p.title)
+    const children = phase === 'queue' ? items.flatMap(item => item.reviews) : plans.flatMap(planRows)
+    const titles = phase === 'queue' ? children.filter(r => !r.level).map(r => r.label) : plans.map(p => p.title)
     const header: Row = {
       id: 'section:' + phase, label: label + ' · ' + titles.length, level: 0,
       tone: titles.length ? tone : 'muted', details: [description, '', ...titles],
     }
-    return [header, ...children.map(row => ({ ...row, level: (row.level ?? 0) + 1 }))]
-  })
+    rows.push(header, ...children.map(row => ({ ...row, level: (row.level ?? 0) + 1 })))
+  }
+  return rows
 }
 
 export function scope(plan: ReturnType<typeof reviewPlan>): Row[] {

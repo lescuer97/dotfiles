@@ -10,9 +10,9 @@ export function attention(key: string, title: string, plan: ReturnType<typeof re
     if (state.milestones.some(m => m.packageId === pkg.id)) continue
     const tree = state.workspaces.find(w => w.packageId === pkg.id)
     if (tree?.pendingSetup) rows.push({
-      id: key + ':setup-' + pkg.id, label: title + ' · ' + pkg.id + ' · Review workspace setup',
+      id: key + ':setup-' + pkg.id, label: pkg.id + ' · Review workspace setup',
       action: 'setup ' + pkg.id + ' ' + tree.pendingSetup, tone: 'warn',
-      details: [pkg.title, tree.cwd, 'Setup needs approval before verification can continue.'],
+      details: [title, pkg.title, tree.cwd, 'Setup needs approval before verification can continue.'],
     })
     const review = state.reviews.findLast(r => r.packageId === pkg.id)
     const current = new Map(state.attempts.filter(a => a.packageId === pkg.id &&
@@ -24,7 +24,7 @@ export function attention(key: string, title: string, plan: ReturnType<typeof re
     const uncertain = attempts.filter(a => a.state === 'uncertain')
     if (!uncertain.length && !blocked.length && !review?.stale) continue
     const pending = attempts.filter(a => active(a) && a.state !== 'uncertain').map(a => a.stage ?? a.task)
-    const details = [pkg.id + ' · ' + pkg.title]
+    const details = [title, pkg.id + ' · ' + pkg.title]
     const history = state.corrections.filter(c => c.packageId === pkg.id)
     if (loop) details.push('Same failure three times. Automatic correction stopped. Inspect the evidence and provide new guidance.')
     if (history.length) details.push('Correction history · '+history.length+' attempts')
@@ -44,7 +44,7 @@ export function attention(key: string, title: string, plan: ReturnType<typeof re
         a.need ? 'Permission · ' + a.need + ' · choose an action' : a.category ?? a.check, a.evidence || 'No evidence recorded.')
     }
     if (pending.length) details.push('', 'Wait for outstanding specialists before retrying · ' + pending.join(', '))
-    rows.push({ id: key + ':attention-' + pkg.id, label: title + ' · ' + pkg.id + ' ' + (loop ? 'Repeated failure · ' + (loop.stage ?? loop.task) : pkg.title),
+    rows.push({ id: key + ':attention-' + pkg.id, label: pkg.id + ' ' + (loop ? 'Repeated failure · ' + (loop.stage ?? loop.task) : pkg.title),
       action: 'resolve ' + pkg.id, details, tone: 'warn' })
   }
   return rows

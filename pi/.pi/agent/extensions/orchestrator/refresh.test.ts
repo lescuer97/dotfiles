@@ -129,7 +129,9 @@ test('snapshot batches detached states and discards results after plan removal',
     } else assert.equal(snapshot.get(second)!.state.paused, false)
     return snapshot
   }, [{ id: 'failure-sidebar.version', label: 'Repeated failure · sidebar.version', details: ['inspect'] }])
-  assert.equal(rows.rows.find(r => r.id === 'section:attention')?.label, 'NEEDS ATTENTION · 2')
+  assert.ok(!rows.rows.some(r => r.id === 'section:attention'))
+  assert.equal(rows.rows.find(r => r.id === second + ':attention')?.label, 'NEEDS ATTENTION · 1')
+  assert.equal(rows.rows.find(r => r.id === 'section:project-health')?.label, 'PROJECT HEALTH · 1')
   assert.ok(rows.rows.some(r => r.id === second + ':health-failure-plan.start'))
   assert.ok(rows.rows.some(r => r.id === 'project:failure-sidebar.version'))
   const actions = messages.mock.calls.map(c => c.arguments[0] as Request)

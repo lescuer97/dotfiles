@@ -116,7 +116,7 @@ export function planItem(
         a.state === 'running' && finding.action === 'activity ' + a.runId)) continue
       if (finding.id === 'dispatch' && (state.paused || run.capacity)) continue
       item.attention.push({ ...finding, id: key + ':health-' + finding.id,
-        label: title + ' · ' + finding.label, tone: 'warn' })
+        details: [title, ...finding.details], tone: 'warn' })
     }
     if (github) item.rows.push(...publishingRows(key, { packages: state.milestones }, github))
     if (item.phase !== 'final') remove(true)

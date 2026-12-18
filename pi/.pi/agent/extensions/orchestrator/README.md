@@ -76,7 +76,7 @@ Chat, steering, reviews and draft creation may use configured model providers. M
 
 ## Troubleshooting
 
-Start in **Needs Attention**. Note the package, stage, latest error and checkout path. Pause before changing files and wait for active specialists to finish. A completion notification can describe an earlier attempt; check the current sidebar state before retrying. Preserve the worktrees, review artifacts and Pi state.
+Expand the affected plan and open its **Needs Attention** group. Note the package, stage, latest error and checkout path. Pause before changing files and wait for active specialists to finish. A completion notification can describe an earlier attempt; check the current sidebar state before retrying. Preserve the worktrees, review artifacts and Pi state.
 
 ### Work is missing or Git shows the wrong changes
 
@@ -211,7 +211,7 @@ Workers can use Bash for authorized local checks and report results and unrun ch
 
 A verifier or reviewer can return a negative verdict with `category` set to `changes-requested`. The coordinator waits for the package's active agents to finish, sends the finding to a worker and repeats independent checks. It stops after three automatic corrections for that task or package. Unresolved permission failures, ambiguity, infrastructure failures and incomplete reports require attention. Integration still requires approval.
 
-**Needs Attention** groups unresolved findings by package. Open a finding to inspect the diff, ask the coordinator, revise the plan, give scoped instructions or request another check. Human corrections leave the plan paused until **Resume**. Expand **Corrections** under a package to inspect earlier attempts.
+Each attached plan has its own **Needs Attention** group directly below its title. It lists only that plan’s setup approvals, blockers and health warnings. Project-wide bus errors appear separately under **Project Health** without plan controls. Open a finding to inspect the diff, ask the coordinator, revise the plan, give scoped instructions or request another check. Human corrections leave the plan paused until **Resume**. Expand **Corrections** under a package to inspect earlier attempts.
 
 The coordinator can repair misplaced README-relative outputs only when the approved plan, finding and worker transcript agree. It checks creation evidence, timestamps, file identity, current bytes and Git ownership. It can move a proven output to a missing destination or remove the misplaced duplicate if the expected file has identical bytes. Missing evidence, links, tracked files or later edits prevent automatic removal. Agents cannot authorize their own deletions.
 

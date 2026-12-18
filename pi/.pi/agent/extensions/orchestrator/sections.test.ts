@@ -1,3 +1,5 @@
+import type { TUI } from '@earendil-works/pi-tui'
+import { board } from './board.ts'
 import { attention } from './attention.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -16,7 +18,7 @@ test('sections count plans and review actions separately without changing their 
   ]
   const rows = sections(items)
   assert.deepEqual(rows.filter(r => !r.level).map(r => r.label), [
-    'PLAN REVIEW · 1', 'READY · 0', 'NEEDS ATTENTION · 0', 'NEEDS REVIEW · 2', 'RUNNING · 1',
+    'PLAN REVIEW · 1', 'READY · 0', 'NEEDS REVIEW · 2', 'RUNNING · 1',
     'PAUSED · 0', 'FINAL REVIEW · 0', 'ARCHIVED · 0',
   ])
   assert.deepEqual(rows.filter(r => r.level).map(r => [r.id, r.level]), [
@@ -53,7 +55,7 @@ test('attention groups current blockers, preserves parallel review evidence and 
       { ...task, requestId: '5', round: 2, stage: 'standards', state: 'running' },
     ], reviews: [{ packageId: 'WP1', round: 2, stale: false, drafted: false, digest: 'abc' }] }
   const rows = () => attention('k', 'Plan', plan, state)
-  const menu = sections([{ key: 'k', title: 'Plan', phase: 'running', rows: [], reviews: [], attention: rows() }])
+  const menu = sections([{ key: 'k', title: 'Plan', phase: 'running', rows: [{ id: 'k:README', label: 'Plan', details: [] }], reviews: [], attention: rows() }])
   assert.ok(menu.some(row => row.label === 'NEEDS ATTENTION · 1'))
   const row = menu.find(row => row.id === 'k:attention-WP1')!
   assert.equal(row.action, 'resolve WP1')
@@ -75,4 +77,36 @@ test('attention groups current blockers, preserves parallel review evidence and 
   assert.match(rows()[0].details.join(' '), /snapshot changed/)
   state.milestones.push({ packageId: 'WP1', tip: 'abcd', branch: 'a', target: 'base', commitCount: 1 })
   assert.deepEqual(rows(), [])
+})
+
+test('identical WP1 findings stay inside their own plan across reordering and resolution', () => {
+  const plans = ['a', 'b'].map(key => ({
+    key, title: 'Same title', phase: 'running' as const, reviews: [],
+    rows: [{ id: key + ':README', label: 'Same title', details: [] },
+      { id: key + ':WP1', label: 'WP1', level: 1, details: [] }],
+    attention: [
+      { id: key + ':attention-WP1', label: 'WP1', details: [key], action: 'resolve WP1' },
+      { id: key + ':setup-WP1', label: 'Setup', details: [key], action: 'setup WP1 ' + key },
+    ],
+  }))
+  const rows = sections(plans)
+  assert.deepEqual(rows.filter(r => r.level).map(r => [r.id, r.level]), [
+    ['a:README', 1], ['a:attention', 2], ['a:attention-WP1', 3], ['a:setup-WP1', 3], ['a:WP1', 2],
+    ['b:README', 1], ['b:attention', 2], ['b:attention-WP1', 3], ['b:setup-WP1', 3], ['b:WP1', 2],
+  ])
+  const selected: unknown[] = []
+  const tui = { terminal: { rows: 35 }, requestRender() {} } as unknown as TUI
+  const view = board(tui, rows, 'b:setup-WP1', choice => selected.push(choice), { folded: ['a:attention'] })
+  view.render(120)
+  rows.splice(0, rows.length, ...sections([...plans].reverse()))
+  view.render(120)
+  view.handleInput!('\r')
+  assert.deepEqual(selected, [{ id: 'b:setup-WP1', action: 'setup WP1 b' }])
+
+  plans[0].attention = []
+  const updated = sections(plans.reverse())
+  assert.equal(updated.find(r => r.id === 'a:attention')?.label, 'NEEDS ATTENTION · 0')
+  assert.deepEqual(updated.filter(r => r.action).map(r => [r.id, r.action]), [
+    ['b:attention-WP1', 'resolve WP1'], ['b:setup-WP1', 'setup WP1 b'],
+  ])
 })
