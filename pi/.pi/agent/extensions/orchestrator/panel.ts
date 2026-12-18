@@ -271,7 +271,7 @@ async function resolveBlock(ctx: Context, run: Run, id: string) {
       details: ['On Resume, independently assess up to five additional tracked source or test files before retrying simplification.', ...finding.details] })
   for (const step of steps) {
     for (const mode of ['Retry', 'Skip']) {
-      if (mode === 'Skip' && !canSkip(step.stage)) continue
+      if (mode === 'Skip' && !canSkip(step.stage, round?.reworking)) continue
       const key = mode + ' ' + step.requestId
       rows.push({
         id: key,
@@ -324,7 +324,7 @@ async function resolveBlock(ctx: Context, run: Run, id: string) {
   const [mode, requestId] = action.split(' ')
   if (mode === 'Retry' || mode === 'Skip') {
     const step = steps.find((a) => a.requestId === requestId)
-    if (!step || (mode === 'Skip' && !canSkip(step.stage))) throw Error('Review step unavailable.')
+    if (!step || (mode === 'Skip' && !canSkip(step.stage, round?.reworking))) throw Error('Review step unavailable.')
     const label = id + ' · ' + step.stage
     let reason: string | undefined
     if (mode === 'Skip') {
@@ -349,14 +349,14 @@ async function resolveBlock(ctx: Context, run: Run, id: string) {
   ctx.ui.notify(id + ' queued. Choose Resume to run verification and reviews.')
 }
 
-// Only plan chat receives live editor comments. Keep unsent guidance scoped to its target.
+// Plan and package review chat share editor comments; blocker and runner drafts do not.
 const drafts = new WeakMap<Context, Map<string, Run['draft']>>()
 
 export async function conversationPane(ctx: Context, directory: string, action: string,
-  send: (text: string) => Promise<string>, run?: Run) {
+  send: (text: string) => Promise<string | false>, run?: Run) {
   const [mode, id] = action.split(' ')
-  const title = id && (mode === 'steer' ? 'Guide ' : 'Permission blocker · ') + id
-  let draft = action === 'chat' ? run?.draft : undefined
+  const title = id && (mode === 'steer' ? 'Guide ' : mode === 'changes' ? 'Request changes · ' : 'Permission blocker · ') + id
+  let draft = action === 'chat' || mode === 'changes' ? run?.draft : undefined
   if (!draft) {
     const key = directory + ':' + action
     const saved = drafts.get(ctx) ?? new Map<string, Run['draft']>()
@@ -369,12 +369,10 @@ export async function conversationPane(ctx: Context, directory: string, action: 
     const input = editChat(ctx, draft, history(directory), sidebars.get(ctx), title, skills)
     const text = await (ctx.ui.waitForChat ? ctx.ui.waitForChat(input) : input)
     if (!text?.trim()) return
-    try {
-      await send(text)
-    } catch (error) {
-      draft.text = text + (draft.text ? '\n\n' + draft.text : '')
-      throw error
-    }
+    let sent = false
+    try { sent = await send(text) !== false }
+    finally { if (!sent) draft.text = text + (draft.text ? '\n\n' + draft.text : '') }
+    if (!sent) return
     if (run && mode === 'chat' && id) {
       const { attempts } = await run.execution.inspect()
       if (!attempts.some(a => a.requestId === id && permissionBlock(a) && !a.resolveInputs))
@@ -441,9 +439,10 @@ export async function perform(ctx: Context, run: Run, action: string): Promise<v
       break
     }
   }
-  if (mode === 'chat' || mode === 'steer')
+  if (mode === 'chat' || mode === 'steer' || mode === 'changes')
     return conversationPane(ctx, run.directory, action,
-      text => mode === 'steer' ? run.worker.steer(id, text) : run.chat.send(text, id), run)
+      text => mode === 'steer' ? run.worker.steer(id, text) :
+        mode === 'changes' ? run.chat.send(text, undefined, false, id) : run.chat.send(text, id), run)
   if (mode === 'edit' || mode === 'reconcile' || mode === 'propose' || mode === 'followup')
     return run.execution.edit(mode, id)
   if (mode === 'start' || mode === 'resume' || mode === 'pause') return run.execution[mode]()

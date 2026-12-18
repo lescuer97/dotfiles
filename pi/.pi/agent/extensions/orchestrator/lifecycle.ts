@@ -159,7 +159,7 @@ export function planItem(
         level: 1, tone: 'warn', details })
       for (const row of item.rows) {
         const [mode, id] = row.action?.split(' ') ?? []
-        if (id === pkg.id && ['draft', 'milestone', 'nvim'].includes(mode))
+        if (id === pkg.id && ['changes', 'draft', 'milestone', 'nvim'].includes(mode))
           item.reviews.push({ ...row, id: key + ':inbox-' + row.action, level: 2 })
       }
     }

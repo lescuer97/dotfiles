@@ -20,7 +20,7 @@ export function attention(key: string, title: string, plan: ReturnType<typeof re
       .map(a => [a.stage ?? a.task, a]))
     const attempts = [...current.values()]
     const blocked = attempts.filter(a => a.state === 'blocked')
-    const loop = blocked.find(a => repeated(a, state.corrections))
+    const loop = blocked.find(a => repeated(a, state.corrections, review?.hasConfirmedCorrection ? pkg.id : undefined))
     const uncertain = attempts.filter(a => a.state === 'uncertain')
     if (!uncertain.length && !blocked.length && !review?.stale) continue
     const pending = attempts.filter(a => active(a) && a.state !== 'uncertain').map(a => a.stage ?? a.task)

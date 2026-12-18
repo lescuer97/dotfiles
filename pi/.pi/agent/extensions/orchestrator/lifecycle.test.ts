@@ -21,6 +21,7 @@ test('two pending reviews share a single plan chat and expose package actions di
   const { join } = await import('node:path')
   const { reviewPlan } = await import('./binding.ts')
   const { planItem } = await import('./lifecycle.ts')
+  const { sections } = await import('./sections.ts')
   const { cwd, temp } = testCheckout(t)
   const directory = join(temp, 'run')
   const source = { cwd, path: 'example.md' }
@@ -33,10 +34,16 @@ test('two pending reviews share a single plan chat and expose package actions di
     reviews: [{ packageId: 'WP1', round: 1, drafted: true, stale: false, digest: 'WP1' },
       { packageId: 'WP2', round: 1, drafted: false, noChange: true, stale: false, digest: undefined }],
   }
-  const { reviews } = planItem(directory, source, 'Example', markdown, { directory, plan, started: true, state })
+  const item = planItem(directory, source, 'Example', markdown, { directory, plan, started: true, state })
+  const { reviews } = item
   assert.equal(reviews.filter(r => r.action === 'chat').length, 1)
-  for (const action of ['draft WP1', 'milestone WP1', 'draft WP2', 'milestone WP2 clean'])
+  for (const action of ['changes WP1', 'draft WP1', 'milestone WP1', 'changes WP2', 'draft WP2', 'milestone WP2 clean'])
     assert.ok(reviews.some(r => r.action === action && r.level === 2))
+  const sidebar = sections([item])
+  const queue = sidebar.slice(sidebar.findIndex(r => r.id === 'section:queue') + 1,
+    sidebar.findIndex(r => r.id === 'section:running'))
+  assert.ok(queue.some(r => r.id === directory + ':inbox-changes WP1' &&
+    r.action === 'changes WP1' && r.label === 'Request changes' && r.level === 3))
 })
 
 test('a started plan with zero attempts offers a manual retry only after exhaustion', async t => {

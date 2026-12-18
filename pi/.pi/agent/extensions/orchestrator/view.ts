@@ -41,7 +41,8 @@ export function planRows(plan: ReturnType<typeof reviewPlan>, state: Awaited<Ret
       attempts.some(a => a.stage && a.round === review?.round && a.state === 'blocked')
     const status = milestone ? milestone.noChange ? 'Accepted without changes' : 'Integrated' : waiting.length ? 'Waiting for ' + waiting.join(', ') :
       review?.stale ? 'Review outdated' : review?.drafted || review?.noChange ? 'Awaiting approval' : blocked ? 'Blocked' :
-      uncertain ? 'Launch unconfirmed · ' + (uncertain.stage ?? uncertain.task) : live ? 'Active' : complete ? 'Ready for review' : tree ? 'Provisioned' : pkg.blockers.length ? 'Waiting for final branch · ' + pkg.blockers.join(', ') + ' · Check merges & resume' : 'Waiting for setup'
+      uncertain ? 'Launch unconfirmed · ' + (uncertain.stage ?? uncertain.task) : review?.reworking ? live ? 'Reworking' : 'Rework queued' :
+      live ? 'Active' : complete ? 'Ready for review' : tree ? 'Provisioned' : pkg.blockers.length ? 'Waiting for final branch · ' + pkg.blockers.join(', ') + ' · Check merges & resume' : 'Waiting for setup'
     const attention = uncertain || blocked || review?.stale || review?.drafted || review?.noChange
     const icon = milestone ? '✓' : attention ? '!' : live ? '●' : '○'
     rows.push({
@@ -71,11 +72,17 @@ export function planRows(plan: ReturnType<typeof reviewPlan>, state: Awaited<Ret
     if (milestone) continue
     if (!tree) continue
     if (canOpenNeovim) control('Open Neovim', 'nvim ' + id, tree.cwd + '\nNeovim on the left, Lazygit on the right.', 1)
-    if (complete && !live && !state.paused && (review?.round ?? 0) < 3) {
+    if (complete && !live && !state.paused && (review?.round ?? 0) < 3 && (!review?.reworking || review.stale)) {
       const checks = 'Run simplification, checks, independent reviews, security and commit drafting in ' + tree.cwd
       control(review ? 'Review again' : 'Run reviews', 'review ' + id,
         checks + '\nWith no changes, inspect verified outcomes instead; no commits will be drafted.', 1)
       control('Review with API docs', 'review ' + id + ' docs', checks + '\nAlso document changed public APIs before verification.', 1)
+    }
+    if (review && !review.stale) {
+      control('Request changes', 'changes ' + id, review.noChange
+        ? 'This outcome has no diff. Use Propose changes to revise requirements.'
+        : 'Discuss feedback for ' + id + ' with the coordinator. Confirm exact instructions before rework. ' +
+          (live ? 'Wait for package specialists to exit before sending; drafts are kept.' : 'The package will be rechecked and reviewed again.'), 1)
     }
     if (review?.drafted && !review.stale) {
       control('Commit plan & draft', 'draft ' + id, 'Inspect the proposed commits and description.', 1)

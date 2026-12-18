@@ -4,11 +4,11 @@ import { messageRun } from './panel.ts'
 import { monitor } from './health.ts'
 import { activityDigest, inspectAgent } from './inspector.ts'
 import { chatSkills } from './chat-skills.ts'
-import { record, steer } from './chat.ts'
+import { discussReview, record, steer } from './chat.ts'
 import { stopAgents } from './cancel.ts'
 import { verifyMerges } from './pull-requests.ts'
 import { mergeGate } from './merge-gate.ts'
-import { createBroker, services } from './broker.ts'
+import { commandContext, createBroker, services } from './broker.ts'
 import { gateway } from './gateway.ts'
 import { listenSocket } from './socket.ts'
 import { randomUUID } from 'node:crypto'
@@ -31,6 +31,7 @@ export async function open(
   pool: Pool,
   fingerprint: string,
   changed: () => void,
+  owner = () => true,
 ) {
   let started = false
   let plan = reviewPlan(source)
@@ -79,7 +80,7 @@ export async function open(
     on: (name, fn) => pi.events.on(name, fn),
     emit: (name, data) => pi.events.emit(name, data),
   }
-  const available = () => !stop.signal.aborted && ctx.isProjectTrusted()
+  const available = () => !stop.signal.aborted && owner() && ctx.isProjectTrusted()
   const gate = mergeGate(
     milestones => github.verifyMerges(milestones),
     (): Promise<unknown> => controller.wake(),
@@ -222,8 +223,24 @@ export async function open(
     },
   })
   const chat = register('chat', {
-    send: (text: string, id?: string, observer = false): Promise<string> =>
-      messageRun({ directory, plan, execution, worker, blocker }, text, id, observer ? undefined : ctx, chatSkills(pi)),
+    async send(text: string, id?: string, observer = false, packageId?: string): Promise<string | false> {
+      observer ||= commandContext.getStore()?.actor === 'observer'
+      const request = parseReviewFeedback(text, packageId, id)
+      if (!request) return messageRun({ directory, plan, execution, worker, blocker }, text, id, observer ? undefined : ctx, chatSkills(pi))
+      const checkOwner = () => {
+        if (observer || !available()) throw Error('Request changes from the trusted coordinator window.')
+      }
+      checkOwner()
+      const { token, cwd, context } = await controller.reworkContext(request.packageId)
+      checkOwner()
+      return discussReview(directory, cwd, request.packageId, context, request.feedback, async (instruction, answer) => {
+        if (!await confirm(`Request changes · ${request.packageId}?`, answer + '\n\nExact worker instructions:\n' + instruction)) return false
+        checkOwner()
+        const receipt = await controller.rework(request.packageId, token, instruction)
+        changed()
+        return receipt
+      })
+    },
   })
   const editor = register('editor', {
     async open(id?: string) {
@@ -322,4 +339,22 @@ export async function open(
     get started() { return started },
     get plan() { return plan },
   }
+}
+
+export function parseReviewFeedback(text: string, target?: string, blocker?: string) {
+  if (blocker && !target) return
+  let feedback = text.trim()
+  if (/^\/changes(?:\s|$)/.test(feedback)) {
+    const request = /^\/changes[ \t]+(WP[1-9]\d*)\s+([\s\S]+)$/.exec(feedback)
+    if (!request) throw Error('Use /changes WPn <feedback> with one explicit package.')
+    if (target && request[1] !== target) throw Error(`This chat targets ${target}, not ${request[1]}.`)
+    target = request[1]
+    feedback = request[2].trim()
+  }
+  if (!target) return
+  if (!/^WP[1-9]\d*$/.test(target) || !feedback || feedback.length > 16000)
+    throw Error('Expected one package and feedback of at most 16000 characters.')
+  for (const [, id] of feedback.matchAll(/^## (WP[1-9]\d*|General)[ \t]*\r?$/gm))
+    if (id !== target) throw Error(`The draft contains a ${id} comment. Separate it before requesting changes to ${target}.`)
+  return { packageId: target, feedback }
 }

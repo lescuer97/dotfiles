@@ -156,7 +156,7 @@ function coordinator(pi: Host, host: Context) {
     const run = runs.get(path)
     if (mutating) throw Error('Coordinator busy')
     if (action === 'chat' && text) {
-      const reply = run ? run.chat.send(text, undefined, true) : commands.askDraft(path, text)
+      const reply = run ? run.chat.send(text, undefined, true).then(answer => answer || '') : commands.askDraft(path, text)
       observerChats.set(path, reply.then(() => {}, () => {}))
       try { return await reply }
       finally { observerChats.delete(path); changed() }
@@ -184,7 +184,7 @@ function coordinator(pi: Host, host: Context) {
     const existing = runs.get(key)
     if (existing) return existing
     if (attaching.has(key)) throw Error('Coordinator already opening')
-    const opening = open(pi, ctx, source, key, pool, fingerprint, changed)
+    const opening = open(pi, ctx, source, key, pool, fingerprint, changed, () => !closed && driver.owner)
     attaching.set(key, opening)
     try {
       const run = await opening

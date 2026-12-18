@@ -64,11 +64,13 @@ test('automatic correction matches the same blocked check twice and resets on hu
   assert.equal(repeated(a, [prior, prior]), true)
   assert.equal(repeated({ ...a, evidence: 'different' }, [prior, prior]), false)
   assert.equal(repeated(a, [prior, { ...prior, human: true }]), false)
+  const packageFix = { ...prior, task: 'WP1' }
+  assert.equal(repeated(a, [packageFix, packageFix], 'WP1'), true)
 })
 
 test('scheduler checks exclude blocked, unready, paused, unapproved and occupied work', async () => {
   const tree = { packageId: 'WP1', cwd: '/tree' }
-  const run = { attempts: [], workspaces: [tree], milestones: [] } as unknown as Run
+  const run = { attempts: [], workspaces: [tree], milestones: [], rounds: [] } as unknown as Run
   const pkg = { id: 'WP1', tasks: [{ id: 'T1', blockers: [] }], blockers: [] as string[] }
   const plan = { packages: [pkg] } as unknown as ReturnType<typeof reviewPlan>
   const count = () => [...choices(run, plan)].length

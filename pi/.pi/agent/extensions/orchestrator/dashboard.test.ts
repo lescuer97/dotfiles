@@ -109,6 +109,44 @@ for (const fail of [false, true]) test('general chat keeps later arrivals on ' +
   assert.equal(draft.text, fail ? 'Review!\n\n' + later : later)
 })
 
+test('Request changes shares the live Neovim draft and restores all text on decline', async t => {
+  const cwd = temporaryDirectory(t)
+  writeFileSync(join(cwd, 'a'), 'x')
+  const { broker, draft } = createBroker('A', async () => cwd)
+  t.after(() => broker.stop())
+  await broker.start()
+  const comment = (text: string) => broker.call('orchestrator.comment', {
+    orchestratorId: 'A', packageId: 'WP1', file: { name: 'a', path: 'a' }, comment: text,
+    selection: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 2, text: 'x' },
+  })
+  await comment('Review from Neovim')
+  const original = draft.text
+  let shell!: Component
+  const tui = { terminal: { rows: 24 }, requestRender() {} } as unknown as TUI
+  const { ctx, open } = dashboard({ ui: {
+    custom(factory: Parameters<Context['ui']['custom']>[0]) {
+      return new Promise(resolve => { shell = factory(tui, {}, {}, resolve) })
+    },
+  }} as unknown as Context)
+  let sent: unknown[] | undefined
+  const run = { draft, directory: cwd, chat: { async send(...args: unknown[]) {
+    sent = args
+    await comment('Arrived while confirming')
+    return false
+  } } } as unknown as Run
+  const done = open(async () => { await perform(ctx, run, 'changes WP1'); return true })
+  const render = () => shell.render(90).join('')
+  render()
+  await setImmediate()
+  assert.match(render(), /Request changes · WP1/)
+  assert.match(render(), /Review from Neovim/)
+  shell.handleInput!('\r')
+  render()
+  assert.equal(await done, true)
+  assert.deepEqual(sent, [original, undefined, false, 'WP1'])
+  assert.match(draft.text, /Review from Neovim\n\n## WP1.*Arrived while confirming/s)
+})
+
 test('background setup leaves chat mounted and editable until the operator opens its finding', async t => {
   const { testCheckout } = await import('./test-fixture.ts')
   const { git } = await import('./binding.ts')

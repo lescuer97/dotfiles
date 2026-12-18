@@ -11,7 +11,8 @@ export type Source = { cwd: string; path: string }
 export type Workspace = { packageId: string; cwd: string; branch: string; base: string; gitDir: string; pendingSetup?: string }
 
 export type Stage = 'scope' | 'simplify' | 'document' | 'final' | 'standards' | 'spec' | 'security' | 'draft'
-export const canSkip = (stage?: Stage) => !!stage && stage !== 'scope' && stage !== 'draft'
+export const canSkip = (stage?: Stage, reworking = false) => !!stage && stage !== 'scope' &&
+  stage !== 'draft' && !(stage === 'simplify' && reworking)
 export type Expansion = { path: string; reason: string }
 export type NoChange = { base: string; checks: { task: string; requestId: string; check: string; evidence: string }[] }
 export type Round = {
@@ -20,6 +21,8 @@ export type Round = {
   draft?: { commits: string[]; paths: string[][]; description: string }
   stale?: boolean
   correction?: string
+  confirmedCorrection?: string
+  recheckTasks?: boolean
   retryAxis?: 'standards' | 'spec'
   scopeReview?: boolean
   extraPaths?: string[]

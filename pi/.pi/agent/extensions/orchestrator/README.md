@@ -54,7 +54,7 @@ Open the same checkout again to focus its existing Neovim pane if both review pa
 
 1. Check the connection with `:OrchestratorStatus`.
 2. Select characters or whole lines and press **Space o c** or run `:OrchestratorComment` on the selection. Type a comment. Enter appends it to the draft and Escape cancels. If acknowledgement is lost, check the draft before retrying.
-3. Return to **Chat with orchestrator** in the owning Pi dashboard. General and package comments appear together with the file, range and selected text. Edit the draft and press Enter to submit once. Escape keeps the draft until the run closes.
+3. Return to **Chat with orchestrator** or a package's **Request changes** in the owning Pi dashboard. Both use the same draft and history. General and package comments appear together with the file, range and selected text. Edit the draft and press Enter to submit once. Escape keeps the draft until the run closes.
 
 Before sending selected text, Neovim checks that the socket answers a ping for this orchestrator. Each reply must match the request ID, orchestrator ID and action. This catches stale windows and mismatched replies. It does not authenticate a process that can impersonate the socket.
 
@@ -63,6 +63,14 @@ Before sending selected text, Neovim checks that the socket answers a ping for t
 - **No acknowledgement** means the note may already be in the draft. Check the draft before sending it again. Neovim never resends automatically.
 
 The launcher passes `PI_ORCHESTRATOR_ID` and `PI_ORCHESTRATOR_SOCKET` to the editor process and sets `PI_WORK_PACKAGE_ID` for package windows only. Reopen Neovim from the dashboard after a coordinator restart.
+
+### Requesting changes before integration
+
+In the coordinator window, choose **Request changes** under a package in review or under **Needs Review**. In ordinary plan chat, start the message with `/changes WP1 <feedback>` (substitute the package ID). Remove General and other packages' comment blocks before submitting. If package specialists are still active, wait for their exit or reconcile unconfirmed launches, then retry with the retained draft.
+
+The coordinator uses that package's approved requirements, dependencies, attempt history and validated diff excerpts. Questions do not queue work. For a scoped correction, review the exact worker instructions and package before confirming. Declining or a stale-review error keeps the submitted draft. Excerpts are bounded and may be truncated; do not put credentials in the plan, diff or comments.
+
+Confirmation retires the old review and draft, keeps existing edits, and queues the worker in the same checkout. The correction worker can be retried but not skipped. Independent task checks and all required review stages, including requested API docs, run again with the confirmed feedback as evidence to check, not new authority. A fixable defect found during a task recheck goes back to the scoped worker under the same automatic retry limits. Other packages keep running; an already paused plan waits for **Resume**. Nothing is approved, committed or published by this action. Use **Propose changes** when the approved requirements or scope must change, including when a verified no-diff outcome needs revision. After integration use a linked follow-up instead.
 
 ## GitHub draft pull requests
 
@@ -223,7 +231,7 @@ Workers verify the requested outcome before editing. Use authorized direct comma
 
 A verifier or reviewer can return a negative verdict with `category` set to `changes-requested`. The coordinator waits for the package's active agents to finish, sends the finding to a worker and repeats independent checks. It stops after three automatic corrections for that task or package. Unresolved permission failures, ambiguity, infrastructure failures and incomplete reports require attention. Integration still requires approval.
 
-Each attached plan has its own **Needs Attention** group directly below its title. It lists only that plan’s setup approvals, blockers and health warnings. Project-wide bus errors appear separately under **Project Health** without plan controls. Open a finding to inspect the diff, ask the coordinator, revise the plan, give scoped instructions or request another check. Human corrections leave the plan paused until **Resume**. Expand **Corrections** under a package to inspect earlier attempts.
+Each attached plan has its own **Needs Attention** group directly below its title. It lists only that plan’s setup approvals, blockers and health warnings. Project-wide bus errors appear separately under **Project Health** without plan controls. Open a finding to inspect the diff, ask the coordinator, revise the plan, give scoped instructions or request another check. Manual blocker corrections leave the plan paused until **Resume**. Review feedback submitted through **Request changes** preserves the current pause state. Expand **Corrections** under a package to inspect earlier attempts.
 
 The coordinator can repair misplaced README-relative outputs only when the approved plan, finding and worker transcript agree. It checks creation evidence, timestamps, file identity, current bytes and Git ownership. It can move a proven output to a missing destination or remove the misplaced duplicate if the expected file has identical bytes. Missing evidence, links, tracked files or later edits prevent automatic removal. Agents cannot authorize their own deletions.
 

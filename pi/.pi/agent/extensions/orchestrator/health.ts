@@ -8,9 +8,9 @@ export type Finding = { id: string; label: string; details: string[]; action?: s
 
 // Corrections retire the previous attempt. Count only uninterrupted automatic
 // retries of this same check, including across coordinator restarts.
-export function repeated(a: Attempt, corrections: Run['corrections']) {
+export function repeated(a: Attempt, corrections: Run['corrections'], task = a.stage ? a.packageId : a.task) {
   if (a.state !== 'blocked' || !a.evidence) return false
-  const prior = corrections.filter(c => c.packageId === a.packageId && c.task === (a.stage ? a.packageId : a.task)).slice(-2)
+  const prior = corrections.filter(c => c.packageId === a.packageId && c.task === task).slice(-2)
   return prior.length === 2 && prior.every(c => !c.human && c.retired.some(b =>
     b.state === 'blocked' && b.agent === a.agent && b.stage === a.stage && b.check === a.check &&
     b.category === a.category && b.evidence === a.evidence))
