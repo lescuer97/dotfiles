@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -13,7 +13,10 @@ const fixture = fileURLToPath(new URL('orchestrator.lua', import.meta.url))
 
 async function run(t, scenario, replies = []) {
   const temp = realpathSync(mkdtempSync('/tmp/pi-vim-'))
-  const cwd = temp
+  const cwd = join(temp, 'checkout')
+  mkdirSync(join(cwd, 'dir'), { recursive: true })
+  writeFileSync(join(cwd, 'dir/a b.txt'), 'aé猫z\nsecond\n')
+  writeFileSync(join(temp, 'outside.txt'), 'secret')
   const path = join(temp, 'bus.sock')
   const requests = []
   const server = createServer(socket => {
@@ -41,6 +44,8 @@ async function run(t, scenario, replies = []) {
     PI_ORCHESTRATOR_ID: 'A', PI_ORCHESTRATOR_SOCKET: path,
     TEST_SCENARIO: scenario, TEST_SCRIPT: fixture,
   }
+  delete env.PI_WORK_PACKAGE_ID
+  if (scenario === 'package') env.PI_WORK_PACKAGE_ID = 'WP2'
   if (scenario === 'ordinary') {
     delete env.PI_ORCHESTRATOR_ID
     delete env.PI_ORCHESTRATOR_SOCKET
@@ -57,4 +62,22 @@ test('ping handles a split reply, malformed JSON, timeout and missing socket', a
   const ping = { action: 'orchestrator.ping', orchestratorId: 'A' }
   assert.deepEqual(await run(t, 'status', ['split', 'invalid\n', 'timeout']), [ping, ping, ping])
   await run(t, 'missing')
+})
+const base = { action: 'orchestrator.comment', orchestratorId: 'A', file: { name: 'a b.txt', path: 'dir/a b.txt' } }
+for (const scenario of ['package', 'forward']) {
+  test(scenario === 'package' ? 'reverse mapping sends one scoped comment' : 'forward command omits package ID', async t => {
+    const scope = scenario === 'package' ? { packageId: 'WP2' } : {}
+    assert.deepEqual(await run(t, scenario, ['{"accepted":true}\n']), [{
+      ...base, ...scope, comment: 'Please fix',
+      selection: { text: 'é猫', startLine: 1, startColumn: 2, endLine: 1, endColumn: 7 },
+    }])
+  })
+}
+test('general linewise command preserves the note after rejection and lost acknowledgement', async t => {
+  const message = { ...base, comment: 'Please fix',
+    selection: { text: 'aé猫z\nsecond', startLine: 1, startColumn: 1, endLine: 2, endColumn: 7 } }
+  assert.deepEqual(await run(t, 'general', ['{"error":"rejected"}\n', '']), [message, { ...message, comment: 'Updated' }])
+})
+test('cancel, unnamed, outside and block selections send nothing', async t => {
+  assert.deepEqual(await run(t, 'cancel', ['{"accepted":true}\n']), [])
 })
