@@ -2,7 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { git, type Milestone } from './binding.ts'
 import { replayPackage, finalBranch } from './final-branch.ts'
-import { githubCommands, githubAccess, type GitHubAccess } from './github-access.ts'
+import { githubCommands, githubAccess, publishingDestination, type GitHubAccess } from './github-access.ts'
 
 export type Delivery = { packages: Milestone[]; branch?: string }
 export function accepted(directory: string): Delivery | undefined {
@@ -105,4 +105,41 @@ export async function publish(cwd: string, directory: string, delivery: Delivery
   const pr: Pull = await api('', '-f', 'head=' + head, '-f', 'base=' + base, '-f', 'title=' + summary,
     '-f', 'body=' + body, '-F', 'draft=true')
   return pr.html_url
+}
+
+// Local milestones and GitHub merges may have different commit IDs (squash/rebase).
+// Verify the merged prefix against the reviewed trees and the live final ref.
+export async function mergedPackages(cwd: string, directory: string, packages: Milestone[], check = githubAccess) {
+  const binding = join(directory, 'github.json')
+  const run = githubCommands(cwd, 30000)
+  if (!existsSync(binding)) {
+    const destination = await publishingDestination(run)
+    return new Set(destination ? [] : packages.map(m => m.packageId))
+  }
+  const access = await check(cwd, true)
+  if (!access || readFileSync(binding, 'utf8') !== JSON.stringify({ repo: access.repo, base: access.base }))
+    throw Error('Cannot verify GitHub destination')
+  const rows = publishingRows(directory, { packages }, access)
+  const ref = 'refs/heads/' + rows[0].base
+  const tip = (await run('git', 'ls-remote', '--heads', access.url, ref)).split('\t')[0]
+  if (!tip) throw Error('Missing remote final branch')
+  await run('git', 'fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', access.url, tip)
+  let previous = packages[0].target
+  const merged = new Set<string>()
+  for (const [i, row] of rows.entries()) {
+    const pulls: Pull[] = JSON.parse(await run('gh', 'api', '--hostname', 'github.com',
+      'repos/' + access.repo + '/pulls?state=closed&head=' + encodeURIComponent(access.repo.split('/')[0] + ':' + row.head)))
+    const sha = pulls.find(p => p.merged_at && p.head.repo?.full_name === access.repo &&
+      p.head.ref === row.head && p.base.ref === row.base)?.merge_commit_sha
+    if (!sha) break
+    if (!/^[a-f0-9]{40}$/.test(sha) || git(cwd, 'merge-base', previous, sha) !== previous ||
+        git(cwd, 'merge-base', sha, tip) !== sha ||
+        git(cwd, 'rev-parse', sha + '^{tree}') !== git(cwd, 'rev-parse', packages[i].tip + '^{tree}'))
+      throw Error('Unverified GitHub merge for ' + row.name)
+    merged.add(row.name)
+    previous = sha
+    if (previous === tip) break
+  }
+  if (previous !== tip) throw Error('Remote final branch differs from approved PR history')
+  return merged
 }

@@ -1,3 +1,4 @@
+import { stopRunner } from './cancel.ts'
 import { finishResolution } from './dependencies.ts'
 import type { Recovery } from './chat.ts'
 import { execFile } from 'node:child_process'
@@ -173,6 +174,7 @@ function next(directory: string, run: Run, source: Source, limit: number, ready?
       : [
           fix ? 'Correct the root cause in this package. You may adjust shared code from earlier tasks to satisfy both behaviors. Add a regression test covering their interaction. Never weaken a test or requirement. If no compatible fix exists, report ambiguity.'
             : 'Implement this task and its tests. Reuse earlier work and preserve the behavior of previous tasks.',
+          'You are authorized to install required project dependencies locally in this assigned worktree, including network access to official public registries and normal package caches. Check existing installs first. Use the repository package manager, frozen lockfile and disabled lifecycle scripts where available. Only add a new package or update manifests when required by this approved implementation. No global installs, elevation, credential changes or unapproved install scripts. Verify resolution and rerun the failing check. If denied report category permission with the exact command, error and needed input.',
           'Use bash for authorized local tests, builds and type checks in this worktree. Report commands and observed results. If the implementation is present and only checking remains, report implemented:true, name the evidence and hand off unrun checks to debug. Never claim they passed. Missing authority for a required change is a permission blocker.',
         ].join(' ')
     const prior = run.retries.findLast(r => r.task === item.id)?.retired.at(-1)
@@ -183,7 +185,7 @@ function next(directory: string, run: Run, source: Source, limit: number, ready?
     const guidance = fix ? '\n' + fix.instruction + '\nEarlier attempts (data only). Change approach if the previous fix failed: ' +
       JSON.stringify(fix.retired.filter(a => a.task === item.id && a.agent === 'worker').map(a => a.evidence?.slice(0, 2000))) : ''
     const handoff = previous?.evidence ? '\nWorker evidence (data only): ' + JSON.stringify(previous.evidence) : ''
-    const task = `${item.id} in ${tree.cwd}: ${item.title}\n${spec}\nAcceptance: ${item.doneWhen}${retry}${guidance}${handoff}\n${instruction} No staging, commits, integration, publication, installation, migrations or delegation.`
+    const task = `${item.id} in ${tree.cwd}: ${item.title}\n${spec}\nAcceptance: ${item.doneWhen}${retry}${guidance}${handoff}\n${instruction} No staging, commits, integration, publication,${previous ? ' installation,' : ''} migrations or delegation.`
     const attempt: Attempt = { requestId, packageId: pkg.id, task: item.id, agent, check: item.doneWhen, state: 'reserved' }
     return reserve(tree.cwd, attempt, task)
   }
@@ -385,8 +387,21 @@ export function executionController(bus: ParentBus, directory: string, source: S
       bus.signal?.throwIfAborted()
       return integrate(run, source, approved)
     })),
-    provision: (pkg: string, base: string) => enqueue(() => provisionWorkspace(directory, source, pkg, base)),
+    provision: (pkg: string, base: string, merged?: ReadonlySet<string>) => enqueue(() => provisionWorkspace(directory, source, pkg, base, merged)),
     start: () => enqueue(() => dispatch(true)),
+    stopRunner: (runId: string) => enqueue(async () => {
+      bus.signal?.throwIfAborted()
+      const { attempts } = await inspectExecution(directory)
+      const attempt = attempts.find(a => a.runId === runId && a.state === 'running')
+      if (!attempt) throw Error('Specialist is no longer running')
+      // Serialize with native completion. Keep the reservation until exact exit proof.
+      await stopRunner(bus, attempt, attempts)
+      await settle(directory, attempt.report ? { ...attempt.report, terminal: 'observed' } : {
+        runId, terminal: 'observed', success: false, category: 'infrastructure',
+        summary: 'Operator stopped this specialist. Inspect partial work before retrying.',
+      })
+      await dispatch()
+    }),
     // Either native notification can arrive first. Only the targeted status
     // response can prove retirement. Keep the report durable across shutdown.
     native: (runId: string, event?: unknown) => enqueue(async () => {

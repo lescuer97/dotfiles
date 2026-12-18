@@ -1,18 +1,16 @@
-import { editChat } from './dashboard.ts'
+import { editChat, type Sidebar } from './dashboard.ts'
 import { requestsDependencies } from './dependencies.ts'
-import { checkoutTools, openLazygit, openNeovim } from './tmux.ts'
+import { canOpenNeovim, openNeovim } from './tmux.ts'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import type { TUI } from '@earendil-works/pi-tui'
 import { board, type Row } from './board.ts'
-import { changes, editFile } from './changes.ts'
 import { attention } from './attention.ts'
 import { misplaced } from './repair.ts'
 import { inspectAgent } from './inspector.ts'
 import { integration } from './integration.ts'
 import { checkWorkspace } from './worktrees.ts'
 import { planRows } from './view.ts'
-import { history, ask, steer } from './chat.ts'
+import { history, ask, steer, record } from './chat.ts'
 import { editPlan } from './edit.ts'
 import { clean, type Context } from './host.ts'
 import { active, permissionBlock, canSkip, bindPlan, reviewPlan } from './binding.ts'
@@ -23,6 +21,7 @@ export type RunPreview = Pick<Run, 'plan' | 'started' | 'directory'> & {
   state: Awaited<ReturnType<Run['controller']['inspect']>>
 }
 export type Preferences = { width?: number; folded?: string[]; selected?: string; hidden?: boolean; nested?: boolean; top?: number }
+const sidebars = new WeakMap<Context, Sidebar>()
 type Choice = { id: string; action?: string }
 export async function show(
   ctx: Context,
@@ -32,12 +31,11 @@ export async function show(
   reload?: () => Promise<Row[]>,
   manual?: () => void,
 ) {
-  let screen!: TUI
+  if (reload) sidebars.set(ctx, { rows, prefs })
   let disposed = false
   try {
     const result = await ctx.ui.custom<Choice>(
       (tui, _theme, _keys, done) => {
-        screen = tui
         let finish = done
         if (reload) {
           // Collapse bursts of agent events into one refresh plus at most one queued pass.
@@ -87,7 +85,7 @@ export async function show(
       { overlay: true, overlayOptions: { width: '100%', anchor: 'center' } },
     )
     prefs.selected = result?.id
-    return { action: result?.action, screen }
+    return result?.action
   } finally {
     disposed = true
     watch?.()
@@ -117,10 +115,8 @@ export function rowsFor({ plan, directory, started, state }: RunPreview) {
       details: ['Describe a revision in chat and inspect the proposed README.'],
     },
   ]
-  if (location !== plan.cwd && existsSync(location)) {
-    for (const [action, label] of checkoutTools)
-      rows.push({ id: action, action, label: label + ' · integration', details: [location] })
-  }
+  if (canOpenNeovim && location !== plan.cwd && existsSync(location))
+    rows.push({ id: 'nvim', action: 'nvim', label: 'Open Neovim · integration', details: [location] })
   if (!state.workspaces.length)
     rows.push({
       id: 'start',
@@ -134,12 +130,6 @@ export function rowsFor({ plan, directory, started, state }: RunPreview) {
     const attempt = state.attempts.find((a) => a.requestId === row.id)
     if (attempt?.runId && !row.action) row.action = 'activity ' + attempt.runId
     rows.push(row)
-    if (row.action?.startsWith('diff ')) {
-      for (const [tool, label] of checkoutTools) {
-        const action = tool + ' ' + row.action.slice(5)
-        rows.push({ ...row, id: action, action, label })
-      }
-    }
     if (state.milestones.some((m) => m.packageId === row.id)) {
       rows.push({
         id: 'followup ' + row.id,
@@ -159,26 +149,30 @@ export async function messageRun(run: Run, action: string, message: string, ctx?
   if (mode === 'steer') {
     if (!state.attempts.some((a) => a.runId === id && a.state === 'running'))
       throw Error('Specialist is no longer running')
-    await steer(run.bus, run.directory, id, message)
-    return 'Guidance recorded'
+    return 'Guidance ' + await steer(run.bus, run.directory, id, message)
   }
   const acquire = !!ctx && requestsDependencies(message)
   const packages: string[] = message.toUpperCase().match(/\bWP[1-9]\d*\b/g) ?? []
   const candidates = state.attempts.filter(a => permissionBlock(a) && (!packages.length || packages.includes(a.packageId)))
-  if (!id && acquire && candidates.length !== 1)
-    return 'Open the specific permission blocker under Needs Attention and use Ask orchestrator there.'
+  if (!id && acquire && candidates.length !== 1) {
+    const answer = 'Open the specific permission blocker under Needs Attention and use Ask orchestrator there.'
+    record(run.directory, 'You', message)
+    record(run.directory, 'Orchestrator', answer)
+    return answer
+  }
   const target = id ? candidates.find(a => a.requestId === id) : acquire ? candidates[0] : undefined
   if (id && !target) throw Error('Blocker changed. Refresh the sidebar.')
   const tree = target && state.workspaces.find(w => w.packageId === target.packageId)
   if (target && !tree) throw Error('Missing package checkout')
   if (tree) checkWorkspace(run.plan.cwd, tree)
+  const running = state.attempts.filter(a => a.runId && a.state === 'running')
   return ask(
     run.directory,
     tree?.cwd ?? integration(run.directory, run.plan)?.cwd ?? run.plan.cwd,
     {
       plan: run.plan.packages,
       attempts: state.attempts.filter(a => !target || a.packageId === target.packageId)
-        .map(({ packageId, task, agent, state, evidence, need }) => ({ packageId, task, agent, state, evidence, need })),
+        .map(({ packageId, task, agent, stage, runId, state, evidence, need }) => ({ packageId, task, agent, stage, runId, state, evidence, need })),
       projectFiles: tree && ['package-lock.json','pnpm-lock.yaml','yarn.lock','bun.lock','uv.lock','Cargo.lock','go.mod']
         .filter(name => existsSync(join(tree.cwd, name))),
       reviews: state.reviews,
@@ -198,8 +192,8 @@ export async function messageRun(run: Run, action: string, message: string, ctx?
             { id: 'once', action: 'once', label: 'Retry once · ' + target.task, details },
             { id: 'retain', action: 'retain', label: 'Approve verification exception · ' + target.task, details },
           ], {})
-          if (chosen.action !== 'once' && chosen.action !== 'retain') return 'The task remains blocked.'
-          retainException = chosen.action === 'retain'
+          if (chosen !== 'once' && chosen !== 'retain') return 'The task remains blocked.'
+          retainException = chosen === 'retain'
         }
         if ('command' in decision) {
           const details = [explanation, '', clean(tree.cwd), '', decision.command,
@@ -208,7 +202,7 @@ export async function messageRun(run: Run, action: string, message: string, ctx?
             { id: 'back', action: 'back', label: 'Leave blocked', details },
             { id: 'run', action: 'run', label: 'Run & retry · ' + target.task, details },
           ], {})
-          if (chosen.action !== 'run') return 'No command run. The task remains blocked.'
+          if (chosen !== 'run') return 'No command run. The task remains blocked.'
         }
         if (!ctx.isProjectTrusted()) throw Error('A trusted project is required.')
         const paused = await run.controller.steerBlocked(target.requestId, decision, retainException)
@@ -222,68 +216,25 @@ export async function messageRun(run: Run, action: string, message: string, ctx?
         return result + ' ' + target.agent + ' retry requested for ' + target.task + '.'
       },
     } : undefined,
+    ctx && !target && running.length ? async signals => {
+      const proposals = signals.map(({ runId, message, stop }) => {
+        const a = running.find(a => a.runId === runId)
+        if (!a) throw Error('Unknown specialist in proposal')
+        return [stop ? 'STOP runner and its tools' : 'Guide', a.packageId, a.stage ?? a.task, a.agent, runId, message].join(' · ')
+      })
+      const title = signals.some(s => s.stop) ? 'Stop marked runners and their tools? Partial edits remain.' : 'Send guidance to running specialists?'
+      if (!await ctx.ui.confirm(title, clean(proposals.join('\n\n'))))
+        return 'No guidance sent.'
+      const receipts: string[] = []
+      for (const { runId, message, stop } of signals) {
+        if (!ctx.isProjectTrusted()) throw Error('Project trust changed')
+        const result = await (stop ? run.controller.stopRunner(runId).then(() => 'Runner exit verified')
+          : messageRun(run, 'steer ' + runId, message)).catch(e => String(e))
+        receipts.push(runId + ' · ' + result)
+      }
+      return receipts.join('\n')
+    } : undefined,
   )
-}
-
-async function diff(ctx: Context, run: Run, id: string) {
-  const { plan, directory, controller } = run
-  const tree = (await controller.inspect()).workspaces.find(w => w.packageId === id)
-  if (!tree) throw Error('Missing package checkout')
-  const prefs: Preferences = {}
-  const comments: string[] = []
-  for (;;) {
-    checkWorkspace(plan.cwd, tree)
-    const rows = changes(tree)
-    for (const row of rows.slice(1)) row.action ??= 'review-file ' + row.id
-    if (comments.length)
-      rows.push({ id: 'send', action: 'send', label: 'Request changes · ' + comments.length, details: comments })
-    const { action, screen } = await show(ctx, rows, prefs)
-    if (!action) {
-      if (comments.length && !(await ctx.ui.confirm('Discard pending comments?', clean(comments.join('\n')))))
-        continue
-      return
-    }
-    if (action === 'send') {
-      const before = run.plan.fingerprint
-      await controller.pause()
-      await editPlan(directory, run.source, ctx.ui, 'feedback', id, comments)
-      const now = reviewPlan(run.source).fingerprint
-      if (now === before) continue
-      await bindPlan(directory, run.source, now)
-      run.reload()
-      return
-    }
-    const row = rows.find((r) => r.action === action)!
-    const path = row.details[0]
-    const file = action.startsWith('file ') ? action.slice(5) : undefined
-    const choice = await ctx.ui.select(clean(path), [
-      ...(file && checkoutTools.has('nvim') ? ['Open Neovim'] : []),
-      ...(file ? ['Pause & open in editor'] : []),
-      'Comment on lines',
-    ])
-    if (choice === 'Comment on lines') {
-      const note = await ctx.ui.input('Line range and feedback', '12–18  Preserve existing sessions')
-      if (note?.trim()) comments.push(path + ' · ' + note)
-    }
-    if (!file || (choice !== 'Open Neovim' && choice !== 'Pause & open in editor')) continue
-    const cwd = await run.checkout(id)
-    if (cwd !== tree.cwd || !changes(tree).some(r => r.action === action))
-      throw Error('File or checkout changed. Reopen the diff.')
-    if (choice === 'Open Neovim') {
-      await openNeovim(cwd, run, id, file)
-      continue
-    }
-    await controller.pause()
-    if ((await controller.inspect()).attempts.some(a => a.packageId === id && active(a)))
-      throw Error('Package still has an active specialist. Wait for it to finish before editing.')
-    screen.stop()
-    try {
-      await editFile(cwd, file)
-    } finally {
-      screen.start()
-      screen.requestRender(true)
-    }
-  }
 }
 
 async function resolveBlock(ctx: Context, run: Run, id: string) {
@@ -311,7 +262,6 @@ async function resolveBlock(ctx: Context, run: Run, id: string) {
         'The coordinator rechecks file ownership and contents before acting. Resume to repeat checks.',
       ],
     })
-  rows.push({ id: 'diff', label: 'Inspect changes', action: 'diff', details: finding.details })
   const steps = state.attempts.filter((a) =>
     round && !round.stale && a.packageId === id && a.round === round.round && a.stage &&
     (a.state === 'blocked' || (a.state === 'uncertain' && !['simplify', 'document'].includes(a.stage))),
@@ -367,15 +317,10 @@ async function resolveBlock(ctx: Context, run: Run, id: string) {
   rows.push(
     { id: 'plan', label: 'Edit plan', action: 'edit', details: finding.details },
   )
-  if (state.workspaces.some(w => w.packageId === id)) {
-    for (const [action, label] of checkoutTools)
-      rows.push({ id: action, action, label, details: finding.details })
-  }
-  const { action } = await show(ctx, rows, {})
+  if (canOpenNeovim && state.workspaces.some(w => w.packageId === id))
+    rows.push({ id: 'nvim', action: 'nvim ' + id, label: 'Open Neovim', details: finding.details })
+  const action = await show(ctx, rows, {})
   if (!action) return
-  if (checkoutTools.has(action)) return perform(ctx, run, action + ' ' + id)
-  if (action === 'diff') return diff(ctx, run, id)
-  if (action === 'chat' || action.startsWith('chat ')) return promptMessage(ctx, run, action)
   const [mode, requestId] = action.split(' ')
   if (mode === 'Retry' || mode === 'Skip') {
     const step = steps.find((a) => a.requestId === requestId)
@@ -409,24 +354,41 @@ async function resolveBlock(ctx: Context, run: Run, id: string) {
   ctx.ui.notify(id + ' queued. Choose Resume to run verification and reviews.')
 }
 
-async function promptMessage(ctx: Context, run: Run, action: string, draft?: Run['draft']) {
+// Only plan chat receives live editor comments. Keep unsent guidance scoped to its target.
+const drafts = new WeakMap<Context, Map<string, Run['draft']>>()
+
+export async function conversationPane(ctx: Context, directory: string, action: string,
+  send: (text: string) => Promise<string>, run?: Run) {
   const [mode, id] = action.split(' ')
-  const text = draft ? await editChat(ctx, draft)
-    : await ctx.ui.editor(mode === 'chat' ? 'Ask the orchestrator' : 'Guide ' + id)
-  if (!text?.trim()) return
-  const answer = await messageRun(run, action, text, ctx).catch(error => {
-    if (draft) draft.text = text + (draft.text ? '\n\n' + draft.text : '')
-    throw error
-  })
-  await show(ctx, [
-    { id: 'reply', label: mode === 'chat' ? 'Orchestrator' : 'Specialist', details: [answer] },
-    { id: 'back', label: 'Back to plan', action: 'back', details: [answer] },
-  ], {})
+  const title = id && (mode === 'steer' ? 'Guide ' : 'Permission blocker · ') + id
+  let draft = action === 'chat' ? run?.draft : undefined
+  if (!draft) {
+    const key = directory + ':' + action
+    const saved = drafts.get(ctx) ?? new Map<string, Run['draft']>()
+    draft = saved.get(key) ?? { text: '', onAppend: () => () => {} }
+    saved.set(key, draft)
+    drafts.set(ctx, saved)
+  }
+  for (;;) {
+    const input = editChat(ctx, draft, history(directory), sidebars.get(ctx), title)
+    const text = await (ctx.ui.waitForChat ? ctx.ui.waitForChat(input) : input)
+    if (!text?.trim()) return
+    try {
+      await send(text)
+    } catch (error) {
+      draft.text = text + (draft.text ? '\n\n' + draft.text : '')
+      throw error
+    }
+    if (run && mode === 'chat' && id) {
+      const { attempts } = await run.controller.inspect()
+      if (!attempts.some(a => a.requestId === id && permissionBlock(a) && !a.resolveInputs))
+        return perform(ctx, run, 'chat')
+    }
+  }
 }
 
 export async function perform(ctx: Context, run: Run, action: string): Promise<void> {
   const [mode, id] = action.split(' ')
-  if (mode === 'lazygit') return openLazygit(await run.checkout(id))
   if (mode === 'nvim') return openNeovim(await run.checkout(id), run, id)
   if (mode === 'draft') {
     const { draft, groups } = await run.controller.proposal(id)
@@ -445,7 +407,6 @@ export async function perform(ctx: Context, run: Run, action: string): Promise<v
   if (mode === 'retry' || mode === 'reverify') {
     return run.controller.retry(id, mode === 'reverify')
   }
-  if (mode === 'diff') return diff(ctx, run, id)
   if (mode === 'activity' || mode === 'steer') {
     for (;;) {
       const attempt = (await run.controller.inspect()).attempts.find((a) => a.runId === id)
@@ -455,14 +416,26 @@ export async function perform(ctx: Context, run: Run, action: string): Promise<v
         { id: 'activity', label: attempt.agent + ' · ' + attempt.state, details },
         { id: 'refresh', action: 'refresh', label: 'Refresh activity', details },
       ]
-      if (attempt.state === 'running') rows.push({ id: 'guide', action: 'guide', label: 'Send guidance', details })
+      if (attempt.state === 'running') rows.push(
+        { id: 'guide', action: 'guide', label: 'Send guidance', details },
+        { id: 'stop', action: 'stop', label: 'Stop specialist & tools', tone: 'warn', details },
+      )
       const selection = await show(ctx, rows, {})
-      if (selection.action === 'refresh') continue
-      if (selection.action !== 'guide') return
+      if (selection === 'stop') {
+        if (!await ctx.ui.confirm('Stop this specialist and its tools?', clean([attempt.packageId, attempt.task, attempt.agent, id,
+          'Partial edits remain. Inspect them before retrying.'].join('\n')))) continue
+        if (!ctx.isProjectTrusted()) throw Error('Project trust changed')
+        await run.controller.stopRunner(id)
+        record(run.directory, 'Guidance ' + id, 'Operator stopped specialist. Runner exit verified.')
+        return
+      }
+      if (selection === 'refresh') continue
+      if (selection !== 'guide') return
       break
     }
   }
-  if (mode === 'chat' || mode === 'steer') return promptMessage(ctx, run, action, action === 'chat' ? run.draft : undefined)
+  if (mode === 'chat' || mode === 'steer')
+    return conversationPane(ctx, run.directory, action, text => messageRun(run, action, text, ctx), run)
   if (mode === 'edit' || mode === 'reconcile' || mode === 'propose' || mode === 'followup') {
     await run.controller.pause()
     await editPlan(run.directory, run.source, ctx.ui, mode, id)

@@ -1,4 +1,4 @@
-import { CURSOR_MARKER, Editor, Input, matchesKey, truncateToWidth, type Component, type TUI } from '@earendil-works/pi-tui'
+import { CURSOR_MARKER, Editor, Input, wrapTextWithAnsi, matchesKey, truncateToWidth, type Component, type TUI } from '@earendil-works/pi-tui'
 import type { ChatDraft } from './broker.ts'
 import { clean } from './host.ts'
 
@@ -6,7 +6,7 @@ const plain = (s: string) => s
 const accent = (s: string) => '\x1b[38;5;81m' + s + '\x1b[0m'
 
 export function inline(tui: TUI, title: string, prefill: string, multiline: boolean,
-  done: (value: string | undefined) => void, draft?: ChatDraft): Component {
+  done: (value: string | undefined) => void, draft?: ChatDraft, messages?: string[]): Component {
   const field = multiline ? new Editor(tui, {
     borderColor: accent,
     selectList: { selectedPrefix: accent, selectedText: accent, description: plain, scrollInfo: plain, noMatch: plain },
@@ -36,6 +36,8 @@ export function inline(tui: TUI, title: string, prefill: string, multiline: bool
     done(value)
   }
   field.onSubmit = finish
+  let back = 0, wrappedWidth = -1
+  let transcript: string[] = []
   let offset = 1, visible = 0
   return {
     capturesViewportInput: true,
@@ -45,7 +47,17 @@ export function inline(tui: TUI, title: string, prefill: string, multiline: bool
       const rows = field.render(Math.max(4, width))
       const header = height > 2 ? [accent(truncateToWidth('  ' + clean(title).replace(/\n/g, ' '), width))] : []
       const footer = height > 1 ? [truncateToWidth(' Enter submit  Esc ' + (draft ? 'keep draft' : 'cancel') + (multiline ? '  Ctrl+J newline' : ''), width)] : []
-      const space = height - header.length - footer.length
+      const available = height - header.length - footer.length
+      const space = messages ? Math.min(available, Math.max(3, Math.min(rows.length, Math.ceil(available / 2)))) : available
+      const count = available - space
+      if (messages && wrappedWidth !== width) {
+        transcript = messages.flatMap(m => wrapTextWithAnsi(clean(m), Math.max(1, width)))
+        wrappedWidth = width
+      }
+      back = Math.min(back, Math.max(0, transcript.length - count))
+      const end = transcript.length - back
+      const chat = transcript.slice(Math.max(0, end - count), end)
+      header.push(...chat, ...Array(count - chat.length).fill(''))
       const cursor = rows.findIndex(line => line.includes(CURSOR_MARKER))
       const start = Math.max(0, cursor + 1 - space)
       offset = header.length - start
@@ -55,10 +67,16 @@ export function inline(tui: TUI, title: string, prefill: string, multiline: bool
     },
     handleInput(data) {
       if (matchesKey(data, 'escape')) return finish()
-      field.handleInput(data)
+      if (messages && matchesKey(data, 'pageUp')) back += 5
+      else if (messages && matchesKey(data, 'pageDown')) back = Math.max(0, back - 5)
+      else field.handleInput(data)
       tui.requestRender()
     },
     handleMouse(event) {
+      if (messages && event.type === 'wheel' && event.y < offset) {
+        back = Math.max(0, back - Math.sign(event.wheelDelta ?? 0) * 3)
+        return { handled: true, render: true }
+      }
       if (event.y >= Math.max(0, offset) && event.y < Math.max(0, offset) + visible)
         return field.handleMouse({ ...event, y: event.y - offset })
     },

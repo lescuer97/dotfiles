@@ -78,6 +78,7 @@ export function planItem(
       const plan = reviewPlan(source)
       const ready = previewApproval(key, plan.fingerprint)
       item.phase = ready ? 'ready' : 'review'
+      action('chat', 'Chat with orchestrator', [...history(key).reverse(), source.path])
       if (!ready) editDraft()
       const details = [
         source.path,
@@ -114,8 +115,12 @@ export function planItem(
     if (item.phase !== 'final') remove(true)
     for (const row of rowsFor(run)) {
       if (item.phase === 'final' && row.action &&
-          !['delivery', 'chat', 'lazygit', 'nvim'].includes(row.action)) continue
-      if (item.phase === 'running' && ['start', 'resume'].includes(row.action ?? '')) continue
+          !['delivery', 'chat', 'nvim'].includes(row.action)) continue
+      if (item.phase === 'running' && row.action === 'start') continue
+      if (item.phase === 'running' && row.action === 'resume') {
+        if (!plan.packages.some(p => p.blockers.length && !state.milestones.some(m => m.packageId === p.id) && p.blockers.every(id => state.milestones.some(m => m.packageId === id)))) continue
+        row.label = 'Check merges & resume'
+      }
       nested(row)
       const blocker = item.attention.find((r) => r.action === 'resolve ' + row.id)
       if (blocker) nested({ ...blocker, id: 'resolve ' + row.id, level: 1, label: 'Resolve blocker' })
@@ -136,18 +141,20 @@ export function planItem(
       if (state.milestones.some((m) => m.packageId === pkg.id)) continue
       const review = state.reviews.findLast((r) => r.packageId === pkg.id)
       if (!review?.drafted || review.stale) continue
-      item.reviews.push({
-        id: key + ':inbox-' + pkg.id,
-        label: pkg.id + ' · ' + title,
-        action: 'inspectReview ' + pkg.id,
-        tone: 'warn',
-        details: [
-          pkg.title,
-          'Awaiting your approval · round ' + review.round,
-          'Open to inspect the diff or approve this package.',
-          ...pkg.tasks.map((t) => t.id + ' ' + t.title),
-        ],
+      if (!item.reviews.length) item.reviews.push({
+        id: key + ':inbox', label: title, action: 'chat', tone: 'accent',
+        details: ['Chat with orchestrator · pending package reviews', ...history(key).reverse()],
       })
+      const details = [pkg.title, 'Awaiting your approval · round ' + review.round,
+        ...pkg.tasks.map(t => t.id + ' ' + t.title)]
+      item.reviews[0].details.splice(1, 0, pkg.id + ' · ' + pkg.title)
+      item.reviews.push({ id: key + ':inbox-' + pkg.id, label: pkg.id + ' · ' + pkg.title,
+        level: 1, tone: 'warn', details })
+      for (const row of item.rows) {
+        const [mode, id] = row.action?.split(' ') ?? []
+        if (id === pkg.id && ['draft', 'milestone', 'nvim'].includes(mode))
+          item.reviews.push({ ...row, id: key + ':inbox-' + row.action, level: 2 })
+      }
     }
   } catch (e) {
     header.tone = 'warn'

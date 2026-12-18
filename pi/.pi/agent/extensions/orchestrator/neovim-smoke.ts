@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
-import type { Component, TUI, TuiMouseEvent } from '@earendil-works/pi-tui'
+import type { Component, TUI } from '@earendil-works/pi-tui'
 import { reviewPlan } from './binding.ts'
 import type { Context } from './host.ts'
 import { ensureIntegration } from './integration.ts'
@@ -23,11 +23,13 @@ test('review five selections in three Neovim windows and submit one edited chat'
     XDG_CACHE_HOME: join(temp, 'cache'), XDG_STATE_HOME: join(temp, 'state'),
     NVIM_LOG_FILE: '/dev/null', PI_WORK_PACKAGE_ID: 'WP99', PATH: temp + ':' + previous.PATH,
   }
+  process.env.LG_CONFIG_FILE = join(temp, 'lazygit.yml')
+  writeFileSync(process.env.LG_CONFIG_FILE, 'git:\n  autoFetch: false\ndisableStartupPopups: true\n')
   delete process.env.TMUX
   delete process.env.TMUX_PANE
   const input = join(temp, 'submitted')
   writeFileSync(join(temp, 'pi'), '#!/bin/sh\ncat >> "' + input + '"\necho answered', { mode: 0o700 })
-  tmux('-f', '/dev/null', 'new-session', '-d', '-x', '140', '-y', '42', '-s', 'review', '/bin/sleep', '90')
+  tmux('-f', '/dev/null', 'new-session', '-d', '-x', '220', '-y', '42', '-s', 'review', '/bin/sleep', '90')
   const runs: Awaited<ReturnType<typeof open>>[] = []
   try {
     process.env.TMUX = server + ',' + tmux('display-message', '-p', '#{pid}') + ',0'
@@ -56,46 +58,34 @@ test('review five selections in three Neovim windows and submit one edited chat'
     const tui = { terminal: { rows: 140 }, requestRender() {} } as unknown as TUI
     const custom = (show: (view: Component) => void): Context['ui']['custom'] => factory =>
       new Promise(resolve => show(factory(tui, {}, {}, resolve)))
-    async function fromDiff(change?: () => void) {
-      let selected = false
-      ctx.ui.custom = custom(view => {
-        if (selected) return view.handleInput!('\x1b')
-        const y = view.render(140).findIndex(line => line.includes('two words.txt'))
-        assert.ok(y > 0)
-        view.handleMouse!({ type: 'click', button: 'left', x: 8, y } as TuiMouseEvent)
-      })
-      ctx.ui.select = async (_, options) => {
-        assert.deepEqual(options, ['Open Neovim', 'Pause & open in editor', 'Comment on lines'])
-        selected = true
-        change?.()
-        return 'Open Neovim'
-      }
-      await perform(ctx, run, 'diff WP2')
-      assert.ok(selected)
-    }
-    await assert.rejects(fromDiff(() => unlinkSync(file)), /File or checkout changed/)
-    writeFileSync(file, 'WP2 excerpt')
-    await assert.rejects(fromDiff(() => { unlinkSync(file); symlinkSync(join(cwd, 'A.md'), file) }), /File or checkout changed/)
-    unlinkSync(file)
-    writeFileSync(file, 'WP2 excerpt')
+    assert.ok(!rows.some(row => /^(diff|lazygit)\b/.test(row.action ?? '')))
     assert.equal(tmux('list-windows', '-F', '#{window_id}').split('\n').length, 1)
     const screen = (pane: string) => tmux('capture-pane', '-p', '-t', pane)
     const visible = (pane: string, pattern: RegExp) => t.waitFor(() => assert.match(screen(pane), pattern))
     const keys = (pane: string, ...args: string[]) => tmux('send-keys', '-t', pane, ...args)
     const panes: Record<string, string> = {}
     for (const scope of ['General', 'WP1', 'WP2']) {
-      if (scope === 'WP2') await fromDiff()
-      else await perform(ctx, run, scope === 'General' ? 'nvim' : 'nvim WP1')
+      const id = scope === 'General' ? undefined : scope
+      const cwd = await run.checkout(id)
+      await perform(ctx, run, id ? 'nvim ' + id : 'nvim')
+      const [left, right] = tmux('list-panes', '-F', '#{pane_id}').split('\n')
       const pane = tmux('display-message', '-p', '#{pane_id}')
+      assert.equal(pane, left)
+      assert.ok(right)
+      const info = (target: string, format: string) => tmux('display-message', '-p', '-t', target, format)
+      assert.equal(info(left, '#{pane_current_path}'), cwd)
+      assert.equal(info(right, '#{pane_current_path}'), cwd)
+      assert.ok(Number(info(right, '#{pane_left}')) > Number(info(left, '#{pane_left}')))
+      await visible(right, scope === 'WP2' ? /two words.txt/ : /note.txt/)
       panes[scope] = pane
-      if (scope !== 'WP2') keys(pane, ':edit note.txt', 'Enter')
+      keys(pane, scope === 'WP2' ? ':edit two\\ words.txt' : ':edit note.txt', 'Enter')
       keys(pane, ':set readonly?', 'Enter')
       await visible(pane, /\breadonly\b/)
       keys(pane, ':OrchestratorStatus', 'Enter')
       await visible(pane, /Orchestrator online/)
       assert.match(screen(pane), new RegExp(scope + ' excerpt'))
     }
-    t.diagnostic('General, WP1 and WP2 online with independent checkouts')
+    t.diagnostic('Neovim focused left and Lazygit displaying changes right in General, WP1 and WP2')
     let editor!: Component
     ctx.ui.custom = custom(view => {
       if (!existsSync(input)) editor = view

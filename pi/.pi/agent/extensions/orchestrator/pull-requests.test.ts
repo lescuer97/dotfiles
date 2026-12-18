@@ -4,7 +4,7 @@ import { writeFileSync, readFileSync } from 'node:fs'
 import { temporaryDirectory } from './test-fixture.ts'
 import { join } from 'node:path'
 import { git } from './binding.ts'
-import { publish, publishingRows } from './pull-requests.ts'
+import { mergedPackages, publish, publishingRows } from './pull-requests.ts'
 
 test('package drafts go to final in order, then final targets master without advancing it', async t => {
   const cwd = temporaryDirectory(t)
@@ -63,10 +63,15 @@ if (process.argv.includes('draft=true')) {
     Object.assign(pulls[i], {merged_at:'today', merge_commit_sha:merged})
     writeFileSync(file, JSON.stringify(pulls))
   }
+  const verified = () => mergedPackages(cwd, cwd, packages, async () => remote)
+  assert.deepEqual([...await verified()], [])
   merge(0)
+  assert.deepEqual([...await verified()], ['WP1'])
   assert.equal(await open('WP2'), 'pr/1')
   await assert.rejects(open('Final'), /Merge WP2/)
   merge(1)
+  assert.deepEqual([...await verified()], ['WP1', 'WP2'])
+  await assert.rejects(mergedPackages(cwd, cwd, [{ ...packages[0], tip: target }, packages[1]], async () => remote), /Unverified/)
   assert.equal(await open('Final'), 'pr/2')
   assert.equal(git(url, 'rev-parse', 'master'), target)
   assert.equal(git(cwd, 'rev-parse', 'HEAD'), target)

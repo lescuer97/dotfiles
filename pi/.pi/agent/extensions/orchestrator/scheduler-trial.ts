@@ -24,7 +24,11 @@ export async function exerciseScheduler(directory: string, source: Source, trees
   const event = { runId: first, terminal: 'observed' as const, success: true, summary: 'implemented' }
   const [[verify], duplicate] = await Promise.all([controller.completed(event), controller.completed(event)])
   assert.deepEqual(duplicate, [])
+  assert.match(calls[0].task, /authorized to install required project dependencies/)
+  assert.doesNotMatch(calls[0].task, /publication, installation/)
   assert.equal(calls[2].agent, 'debug')
+  assert.match(calls[2].task, /publication, installation/)
+  assert.doesNotMatch(calls[2].task, /authorized to install/)
   assert.match(calls[2].task, /Filters persist/)
   const { toolCallId } = calls[1]
   assert.equal(await controller.native(second, { runId: second, toolCallId, mode: 'single', success: true, state: 'complete',

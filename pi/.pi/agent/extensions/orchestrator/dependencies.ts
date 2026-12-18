@@ -5,7 +5,7 @@ import { retire, type Attempt, type Run } from './binding.ts'
 import type { Completion } from './scheduler.ts'
 import { checkWorkspace } from './worktrees.ts'
 
-// Only direct operator requests authorize network acquisition. Never infer it
+// Only direct operator requests authorize the separate resolver. Never infer it
 // from a specialist report, previous chat, or a model-generated command.
 export function requestsDependencies(message: string) {
   const text = message.trim()

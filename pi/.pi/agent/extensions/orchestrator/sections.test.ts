@@ -9,8 +9,8 @@ test('sections count plans and review actions separately without changing their 
       { id: 'a:README', label: 'Alpha', details: [] },
       { id: 'a:WP1', label: 'WP1', details: [], level: 1 },
     ], reviews: [
-      { id: 'a:r1', label: 'Alpha WP1', details: [], action: 'diff WP1' },
-      { id: 'a:r2', label: 'Alpha WP2', details: [], action: 'diff WP2' },
+      { id: 'a:r1', label: 'Alpha WP1', details: [], action: 'nvim WP1' },
+      { id: 'a:r2', label: 'Alpha WP2', details: [], action: 'nvim WP2' },
     ] },
     { key: 'b', title: 'Beta', phase: 'review', rows: [{ id: 'b:README', label: 'Beta', details: [] }], reviews: [] },
   ]
@@ -22,7 +22,7 @@ test('sections count plans and review actions separately without changing their 
   assert.deepEqual(rows.filter(r => r.level).map(r => [r.id, r.level]), [
     ['b:README', 1], ['a:r1', 1], ['a:r2', 1], ['a:README', 1], ['a:WP1', 2],
   ])
-  assert.deepEqual(rows.filter(r => r.action).map(r => r.action), ['diff WP1', 'diff WP2'])
+  assert.deepEqual(rows.filter(r => r.action).map(r => r.action), ['nvim WP1', 'nvim WP2'])
   assert.equal(items[0].rows[1].level, 1)
 })
 

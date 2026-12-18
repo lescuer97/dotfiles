@@ -14,7 +14,7 @@ export function createBroker(orchestratorId: string, checkout: (packageId?: stri
     text: '',
     onAppend(append: (suffix: string) => void) {
       broker.localBus.on('draft.append', append)
-      return () => broker.localBus.off('draft.append', append)
+      return () => { broker.localBus.off('draft.append', append) }
     },
   }
   const enqueue = serialQueue()
@@ -52,3 +52,39 @@ export function createBroker(orchestratorId: string, checkout: (packageId?: stri
 }
 
 export type ChatDraft = ReturnType<typeof createBroker>['draft']
+
+// Private to this dashboard, including before a plan has a run broker.
+// Never register UI capabilities on the editor socket.
+export function sidebarBus<T>(handlers: {
+  menu(): Promise<T>
+  version(): Promise<string>
+  action(action: string, key: string): Promise<void | boolean>
+  remote(path: string, action: string, message?: string): Promise<string>
+  changed(): void
+}) {
+  const broker = new ServiceBroker({ logger: false, internalServices: false, skipProcessEventRegistration: true })
+  broker.createService({
+    name: 'sidebar',
+    actions: {
+      menu: () => handlers.menu(),
+      version: () => handlers.version(),
+      action: (ctx: Context<{action: string; key: string}>) => handlers.action(ctx.params.action, ctx.params.key),
+      remote: (ctx: Context<{path: string; action: string; message?: string}>) =>
+        handlers.remote(ctx.params.path, ctx.params.action, ctx.params.message),
+    },
+  })
+  broker.localBus.on('sidebar.changed', handlers.changed)
+  const ready = broker.start()
+  async function request<R>(method: string, params = {}) {
+    await ready
+    return broker.call<R, object>('sidebar.' + method, params)
+  }
+  return {
+    menu: () => request<T>('menu'),
+    version: () => request<string>('version'),
+    action: (action: string, key: string) => request<void | boolean>('action', { action, key }),
+    remote: (path: string, action: string, message?: string) => request<string>('remote', { path, action, message }),
+    changed: () => broker.localBus.emit('sidebar.changed'),
+    async close() { await ready; await broker.stop() },
+  }
+}

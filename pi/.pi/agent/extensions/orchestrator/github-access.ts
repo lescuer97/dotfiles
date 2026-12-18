@@ -20,8 +20,7 @@ const query = `query($owner:String!, $name:String!) {
   }
 }`
 
-// A successful authenticated query also checks the actual account's repository access.
-export async function probeGitHub(read: Read): Promise<GitHubAccess | undefined> {
+export async function publishingDestination(read: Read) {
   const remotes = (await read('git', 'remote')).trim().split('\n')
   const remote = remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0] : undefined
   if (!remote || remote.startsWith('-')) return
@@ -31,6 +30,14 @@ export async function probeGitHub(read: Read): Promise<GitHubAccess | undefined>
   ])
   const repo = repository(url)
   if (!repo || repo.toLowerCase() !== repository(fetch)?.toLowerCase()) return
+  return { repo, url }
+}
+
+// A successful authenticated query also checks the actual account's repository access.
+export async function probeGitHub(read: Read): Promise<GitHubAccess | undefined> {
+  const destination = await publishingDestination(read)
+  if (!destination) return
+  const { repo, url } = destination
   const [owner, name] = repo.split('/')
   const response = JSON.parse(await read('gh', 'api', '--hostname', 'github.com', 'graphql',
     '-f', 'query=' + query, '-f', 'owner=' + owner, '-f', 'name=' + name))

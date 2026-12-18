@@ -7,6 +7,7 @@ export type Context = {
   isProjectTrusted(): boolean
   sessionManager: { getSessionId(): string; getBranch(): unknown[] }
   ui: {
+    waitForChat?(input: Promise<string | undefined>): Promise<string | undefined>
     confirm(title: string, message: string): Promise<boolean>
     notify(message: string, kind?: 'info' | 'error'): void
     select(title: string, options: string[]): Promise<string | undefined>

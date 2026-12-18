@@ -1,12 +1,16 @@
 import { isKeyRelease, isKeyRepeat, matchesKey, truncateToWidth, type Component, type TUI } from '@earendil-works/pi-tui'
-import { board } from './board.ts'
+import { board, type Row } from './board.ts'
 import type { Context } from './host.ts'
 import type { ChatDraft } from './broker.ts'
 import { inline } from './inline.ts'
 
-export function editChat(ctx: Context, draft: ChatDraft) {
-  return ctx.ui.custom<string | undefined>((tui, _theme, _keys, done) =>
-    inline(tui, 'Ask the orchestrator', draft.text, true, done, draft), {})
+export type Sidebar = { rows: Row[]; prefs: { selected?: string; width?: number; top?: number; folded?: string[] } }
+export function editChat(ctx: Context, draft: ChatDraft, messages: string[], sidebar?: Sidebar, title = 'Chat with orchestrator') {
+  return ctx.ui.custom<string | undefined>((tui, _theme, _keys, done) => {
+    const pane = inline(tui, title, draft.text, true, done, draft, messages)
+    return board(tui, sidebar?.rows ?? [{ id: 'chat', label: title, details: [] }],
+      sidebar?.prefs.selected ?? 'chat', choice => { if (sidebar) sidebar.prefs.selected = choice.id }, { ...sidebar?.prefs }, pane)
+  }, {})
 }
 
 type Page = <T>(factory: (tui: TUI, done: (value: T) => void) => Component) => Promise<T>

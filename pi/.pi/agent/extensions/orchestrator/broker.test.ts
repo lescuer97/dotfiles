@@ -29,3 +29,22 @@ test('comments preserve arrival order and isolate drafts even when package IDs o
   assert.deepEqual(a.draft.text.match(/^## .+$/gm), ['## General', '## WP2', '## General'])
   assert.equal(b.draft.text, '')
 })
+
+test('private sidebar bus carries scans, refreshes, actions and observer requests once', async t => {
+  const { sidebarBus } = await import('./broker.ts')
+  const events: string[] = []
+  const bus = sidebarBus({
+    async menu() { return ['WP1'] },
+    async version() { return 'v1' },
+    async action(action, key) { events.push(key + ' ' + action) },
+    async remote(key, action, message) { return [key, action, message].join(' ') },
+    changed() { events.push('refresh') },
+  })
+  t.after(() => bus.close())
+  assert.deepEqual(await bus.menu(), ['WP1'])
+  assert.equal(await bus.version(), 'v1')
+  await bus.action('resume', 'plan')
+  assert.equal(await bus.remote('plan', 'chat', 'why'), 'plan chat why')
+  bus.changed()
+  assert.deepEqual(events, ['plan resume', 'refresh'])
+})

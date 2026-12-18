@@ -55,3 +55,68 @@ test('only explicit dependency requests delegate acquisition', async () => {
   for (const text of ['Why did dependency installation fail?', 'Do not install packages', 'Install dependencies?', 'Fix the tests', 'Worker says install dependencies'])
     assert.equal(requestsDependencies(text), false)
 })
+
+test('chat signals target current running specialists only, with confirmation and per-run receipts', async t => {
+  const { messageRun } = await import('./panel.ts')
+  const cwd = temporaryDirectory(t)
+  const path = process.env.PATH
+  t.after(() => { process.env.PATH = path })
+  process.env.PATH = cwd + ':' + path
+  const ids = ['one', 'two']
+  const sent: string[] = []
+  let reply!: (value: unknown) => void
+  const bus: ParentBus = {
+    on(_, cb) { reply = cb; return () => {} },
+    emit(_, payload) {
+      const { method, requestId, params } = payload as any
+      assert.equal(method, 'steer')
+      sent.push(params.id)
+      reply({ version: 1, requestId, success: true, data: { details: {
+        steering: { sourceRunId: params.id, state: 'delivered' },
+      } } })
+    },
+  }
+  const run = { directory: cwd, plan: { cwd, packages: [] }, bus, controller: {
+    stopRunner: async (id: string) => { sent.push('stop ' + id) },
+    inspect: async () => ({ attempts: ids.map(runId => ({ runId, state: 'running', agent: 'worker' })) }),
+  }} as unknown as import('./panel.ts').Run
+  let approved = false
+  const ctx = { ui: { confirm: async () => approved }, isProjectTrusted: () => true } as unknown as import('./host.ts').Context
+  const send = (targets: string[], stop = false) => {
+    const result = { answer: 'Check inputs', signals: targets.map(runId => ({ runId, stop, message: 'Inspect lockfile' })) }
+    writeFileSync(join(cwd, 'pi'), "#!/bin/sh\ncat >/dev/null\necho '" + JSON.stringify(result) + "'\n", { mode: 0o700 })
+    return messageRun(run, 'chat', stop ? 'Stop the stuck worker' : 'Guide them', ctx)
+  }
+  await send(ids)
+  approved = true
+  await assert.rejects(send(['one', 'foreign']), /Unknown specialist/)
+  assert.deepEqual(sent, [])
+  assert.match(await send(ids), /one · Guidance delivered.*two · Guidance delivered/s)
+  assert.deepEqual(sent, ids)
+  approved = false
+  await send(['two'], true)
+  assert.deepEqual(sent, ids)
+  approved = true
+  assert.match(await send(['two'], true), /Runner exit verified/)
+  assert.deepEqual(sent, [...ids, 'stop two'])
+})
+
+test('Pi scheduled and pending signals are queued, failed targets remain unconfirmed', async t => {
+  const cwd = temporaryDirectory(t)
+  let reply!: (v: unknown) => void
+  let target = 'pending'
+  const bus: ParentBus = {
+    on(_, cb) { reply = cb; return () => {} },
+    emit(_, payload) {
+      const { requestId } = payload as any
+      const steering = { sourceRunId: 'live', state: target === 'scheduled' ? target : 'pending',
+        deliveryStatus: 'queued', targets: [{ state: target }] }
+      reply({ version: 1, requestId, success: true, data: { details: { steering } } })
+    },
+  }
+  assert.equal(await steer(bus, cwd, 'live', 'Check'), 'queued')
+  target = 'scheduled'
+  assert.equal(await steer(bus, cwd, 'live', 'Check'), 'queued')
+  target = 'failed'
+  await assert.rejects(steer(bus, cwd, 'live', 'Check'), /unconfirmed/)
+})

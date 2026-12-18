@@ -1,3 +1,4 @@
+import { canOpenNeovim } from './tmux.ts'
 import type { Row } from './board.ts'
 import { active, type Attempt, type reviewPlan } from './binding.ts'
 import type { inspectExecution } from './scheduler.ts'
@@ -35,7 +36,7 @@ export function planRows(plan: ReturnType<typeof reviewPlan>, state: Awaited<Ret
       attempts.some(a => a.stage && a.round === review?.round && a.state === 'blocked')
     const status = milestone ? 'Integrated' : waiting.length ? 'Waiting for ' + waiting.join(', ') :
       review?.stale ? 'Review outdated' : review?.drafted ? 'Awaiting approval' : blocked ? 'Blocked' :
-      uncertain ? 'Launch unconfirmed · ' + (uncertain.stage ?? uncertain.task) : live ? 'Active' : complete ? 'Ready for review' : tree ? 'Provisioned' : 'Waiting for setup'
+      uncertain ? 'Launch unconfirmed · ' + (uncertain.stage ?? uncertain.task) : live ? 'Active' : complete ? 'Ready for review' : tree ? 'Provisioned' : pkg.blockers.length ? 'Waiting for final branch · ' + pkg.blockers.join(', ') + ' · Check merges & resume' : 'Waiting for setup'
     const attention = uncertain || blocked || review?.stale || review?.drafted
     const icon = milestone ? '✓' : attention ? '!' : live ? '●' : '○'
     rows.push({
@@ -64,7 +65,7 @@ export function planRows(plan: ReturnType<typeof reviewPlan>, state: Awaited<Ret
     for (const a of attempts.filter(a => a.stage)) agentRow(a, 1)
     if (milestone) continue
     if (!tree) continue
-    control('View diff', 'diff ' + id, tree.cwd, 1)
+    if (canOpenNeovim) control('Open Neovim', 'nvim ' + id, tree.cwd + '\nNeovim on the left, Lazygit on the right.', 1)
     if (complete && !live && !state.paused && (review?.round ?? 0) < 3) {
       const checks = 'Run simplification, checks, independent reviews, security and commit drafting in ' + tree.cwd
       control(review ? 'Review again' : 'Run reviews', 'review ' + id, checks, 1)

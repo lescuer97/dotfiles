@@ -1,3 +1,4 @@
+import { mergedPackages } from './pull-requests.ts'
 import { existsSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
@@ -5,6 +6,8 @@ import { createRegistry } from '@earendil-works/pi-durable'
 import { integrationBase, git, reviewPlan, runDoc, type Source, type Workspace } from './binding.ts'
 import { integration, ownsCheckout } from './integration.ts'
 import { withCoordinator } from './durable.ts'
+
+export class PendingMerges extends Error {}
 
 export function checkWorkspace(project: string, workspace: Workspace) {
   const { cwd, branch, gitDir, base } = workspace
@@ -18,7 +21,7 @@ export function checkWorkspace(project: string, workspace: Workspace) {
 
 // Only call after authorizing local worktree creation. Pin the target commit seen
 // by the caller; never merge, switch, reset, prune or adopt an unrecorded tree.
-export async function provisionWorkspace(directory: string, source: Source, packageId: string, expectedBase: string) {
+export async function provisionWorkspace(directory: string, source: Source, packageId: string, expectedBase: string, verifiedMerges?: ReadonlySet<string>) {
   return withCoordinator(directory, createRegistry(), async harness => {
     const root = await harness.root(context)
     const plan = reviewPlan(source)
@@ -39,6 +42,11 @@ export async function provisionWorkspace(directory: string, source: Source, pack
       if (!milestone) throw Error(`Waiting for ${id}`)
       if (git(plan.cwd, 'merge-base', milestone.tip, base) !== milestone.tip) throw Error(`Missing milestone ${id}`)
       if (existing && git(plan.cwd, 'merge-base', milestone.tip, existing.base) !== milestone.tip) advance = true
+    }
+    if (pkg.blockers.length) {
+      const merged = verifiedMerges ?? await mergedPackages(plan.cwd, directory, run.milestones)
+      const pending = pkg.blockers.filter(id => !merged.has(id))
+      if (pending.length) throw new PendingMerges('Waiting for final branch merges: ' + pending.join(', '))
     }
     if (existing) {
       const head = checkWorkspace(plan.cwd, existing)

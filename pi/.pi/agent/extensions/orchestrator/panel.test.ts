@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
-import { testCheckout } from './test-fixture.ts'
+import { testCheckout, temporaryDirectory } from './test-fixture.ts'
 import { Server } from 'node:net'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { TUI, TuiMouseEvent } from '@earendil-works/pi-tui'
 import { git } from './binding.ts'
 import type { Host, Context } from './host.ts'
+import { connect } from './driver.ts'
 import orchestrator from './index.ts'
 import { projectAt } from './project.ts'
 import { object } from './rpc.ts'
@@ -34,6 +35,7 @@ test('sidebar discovers, cancels, provisions and restores a plan without launchi
   let launcher: import('@earendil-works/pi-tui').Component | undefined
   let confirmNext = false
   let launch = ''
+  let chatOpen: ((close: () => void) => void) | undefined
   let mounts = 0
   const ctx: Context = {
     cwd,
@@ -86,6 +88,7 @@ test('sidebar discovers, cancels, provisions and restores a plan without launchi
                   launch = confirmNext ? '› Confirm' : '› Cancel'
                   confirmNext = false
                 }
+                if (chatOpen && screen.includes('keep draft')) return chatOpen(() => view.handleInput!('\x1b'))
                 if (!launch) return view.handleInput!('\x1b')
                 const label = launch
                 launch = ''
@@ -207,7 +210,7 @@ test('sidebar discovers, cancels, provisions and restores a plan without launchi
     await restored.start()
     await restored.open()
     assert.deepEqual(failures, [])
-    assert.match(screens.at(-1)!, /View diff/)
+    assert.doesNotMatch(screens.at(-1)!, /View diff|Open Lazygit/)
     assert.equal(trees(), 3)
     assert.deepEqual(requests, ['ping','spawn'])
     const state = await inspectExecution(project.location({ cwd, path }))
@@ -217,6 +220,22 @@ test('sidebar discovers, cancels, provisions and restores a plan without launchi
     )
     assert.deepEqual(state.attempts, [])
     const previous = project.location({ cwd, path })
+    const client = connect(project.directory, async () => { throw Error('Unexpected takeover') })
+    const composing = new Promise<() => void>(resolve => { chatOpen = resolve })
+    launch = 'Chat with orchestrator'
+    const opened = restored.open()
+    try {
+      const exit = await Promise.race([composing, opened.then(() => { throw Error('Chat did not open') })])
+      try {
+        assert.equal(await client.request(previous, 'pause'), 'Paused')
+      } finally {
+        chatOpen = undefined
+        exit()
+        await opened
+      }
+    } finally {
+      client.close()
+    }
     const replacement = '# Replacement\n## WP1 — Offline\n- [ ] T1 — Read books\n  - Done when: Offline reading works\n'
     writeFileSync(path, replacement)
     writeFileSync(join(state.workspaces[0].cwd, 'unfinished'), 'keep')
@@ -293,20 +312,15 @@ test('agent updates share one pending sidebar refresh and discard stale rows', a
   assert.equal(refresh, undefined)
 })
 
-test('blocker and specialist prompts never consume general chat, and blank chat sends nothing', async () => {
+test('blocker and specialist prompts never consume general chat, and blank chat sends nothing', async t => {
   const { perform } = await import('./panel.ts')
   const draft = { text: 'General note', onAppend: () => () => {} }
   let inspections = 0
-  const run = { draft, controller: { inspect() {
+  const run = { draft, directory: temporaryDirectory(t), controller: { inspect() {
     inspections++
     return { attempts: [{ runId: 'worker', state: 'running', agent: 'worker' }] }
   } } } as unknown as import('./panel.ts').Run
-  const prompts: string[] = []
   const ctx = { ui: {
-    async editor(title: string, prefill?: string) {
-      prompts.push(title)
-      assert.equal(prefill, undefined)
-    },
     custom(factory: Parameters<Context['ui']['custom']>[0]) {
       return new Promise(resolve => {
         const tui = { terminal: { rows: 20 }, requestRender() {} } as unknown as TUI
@@ -317,6 +331,7 @@ test('blocker and specialist prompts never consume general chat, and blank chat 
           view.handleMouse!({ type: 'click', button: 'left', x: 2, y } as TuiMouseEvent)
           return
         }
+        assert.doesNotMatch(rows.join(''), /General note/)
         view.handleInput!(' ')
         view.handleInput!('\r')
       })
@@ -324,10 +339,42 @@ test('blocker and specialist prompts never consume general chat, and blank chat 
   }} as unknown as Context
   await perform(ctx, run, 'chat request')
   await perform(ctx, run, 'steer worker')
-  assert.deepEqual(prompts, ['Ask the orchestrator', 'Guide worker'])
   assert.equal(draft.text, 'General note')
   draft.text = ''
   await perform(ctx, run, 'chat')
   assert.equal(inspections, 1) // Only the activity lookup before the guidance prompt.
   assert.equal(draft.text, '')
+})
+
+test('resolving a permission blocker returns to the unsent plan draft', async t => {
+  const { conversationPane } = await import('./panel.ts')
+  const draft = { text: 'General note', onAppend: () => () => {} }
+  const run = { draft, directory: temporaryDirectory(t), controller: {
+    inspect: async () => ({ attempts: [] }),
+  } } as unknown as import('./panel.ts').Run
+  const sent: string[] = []
+  const ctx = { ui: {
+    custom(factory: Parameters<Context['ui']['custom']>[0]) {
+      return new Promise(resolve => {
+        const tui = { terminal: { rows: 20 }, requestRender() {} } as unknown as TUI
+        const view = factory(tui, {}, {}, resolve)
+        const screen = view.render(115).join('')
+        if (!sent.length) {
+          assert.match(screen, /Permission blocker/)
+          view.handleInput!('x')
+          view.handleInput!('\r')
+        } else {
+          assert.match(screen, /Chat with orchestrator/)
+          assert.match(screen, /General note/)
+          view.handleInput!('\x1b')
+        }
+      })
+    },
+  }} as unknown as Context
+  await conversationPane(ctx, run.directory, 'chat request', async text => {
+    sent.push(text)
+    return 'Resolved'
+  }, run)
+  assert.deepEqual(sent, ['x'])
+  assert.equal(draft.text, 'General note')
 })

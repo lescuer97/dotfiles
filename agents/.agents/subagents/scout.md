@@ -2,7 +2,7 @@
 name: scout
 description: Map existing behavior, dependencies and tests from source or supplied materials. Read-only, without shell or web access.
 model: openai/gpt-6-luna
-thinking: low
+thinking: medium
 advertise: true
 systemPromptMode: append
 inheritProjectContext: true

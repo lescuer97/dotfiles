@@ -8,7 +8,7 @@ import { validId } from './specialist.ts'
 
 type State = Awaited<ReturnType<typeof inspectExecution>>
 
-async function stop(bus: ParentBus, attempt: Attempt, attempts: Attempt[]) {
+export async function stopRunner(bus: ParentBus, attempt: Attempt, attempts: Attempt[]) {
   const alias = 'rpc-spawn-' + attempt.requestId
   const lookup = (id: string) => call(bus, randomUUID(), 'status', { id })
   const status = await lookup(alias)
@@ -36,6 +36,6 @@ async function stop(bus: ParentBus, attempt: Attempt, attempts: Attempt[]) {
 
 export async function stopAgents(bus: ParentBus, state: State): Promise<void> {
   if (!state.paused) throw Error('Pause the coordinator before cancelling')
-  const results = await Promise.allSettled(state.attempts.filter(active).map(a => stop(bus, a, state.attempts)))
+  const results = await Promise.allSettled(state.attempts.filter(active).map(a => stopRunner(bus, a, state.attempts)))
   for (const result of results) if (result.status === 'rejected') throw result.reason
 }

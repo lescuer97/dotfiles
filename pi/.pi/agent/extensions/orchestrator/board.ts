@@ -47,7 +47,7 @@ function reader(details: string[], width: number) {
 }
 
 export function board(tui: TUI, rows: Row[], selected: string,
-  done: (choice: { id: string; action?: string }) => void, prefs: {width?: number; folded?: string[]; nested?: boolean; prompt?: boolean; top?: number} = {}): Component {
+  done: (choice: { id: string; action?: string }) => void, prefs: {width?: number; folded?: string[]; nested?: boolean; prompt?: boolean; top?: number} = {}, pane?: Component): Component {
   const folded = new Set<string>(prefs.folded)
   let list: Row[] = []
   let top = prefs.top ?? 0, scroll = 0, height = 1, sidebar = 0, maxScroll = 0
@@ -78,16 +78,18 @@ export function board(tui: TUI, rows: Row[], selected: string,
 
   return {
     capturesViewportInput: true,
-    invalidate() {},
+    invalidate() { pane?.invalidate() },
     render(width) {
       const total = Math.max(1, tui.terminal.rows - 2)
       height = Math.max(1, total - 2)
       narrow = width < 68
       if (prefs.prompt && narrow && !reading && !list.length) reading = true
-      sidebar = narrow ? (reading ? 0 : width) : Math.min(preferredWidth, width - 34)
+      sidebar = narrow ? (reading || pane ? 0 : width) : Math.min(preferredWidth, width - 34)
       const right = Math.max(0, width - sidebar - (sidebar ? 1 : 0))
+      const content = pane?.render(right)
+      let lineNumber = 0
       const split = (left: string, detail: string) =>
-        left + (sidebar && right ? cell('│', 1, 240) : '') + detail
+        left + (sidebar && right ? cell('│', 1, 240) : '') + (content ? content[lineNumber++] ?? '' : detail)
 
       const parents = new Set<string>()
       list = []
@@ -104,7 +106,7 @@ export function board(tui: TUI, rows: Row[], selected: string,
       top = Math.max(0, index - height + 1, Math.min(top, index, list.length - height))
       if (top || prefs.top) prefs.top = top
       const current = list[index]
-      if (!right || !current) page = undefined
+      if (content || !right || !current) page = undefined
       else if (page?.details !== current.details || page.width !== right - 2)
         page = reader(current.details, right - 2)
       const more = page?.fill(scroll + height + 1)
@@ -124,11 +126,13 @@ export function board(tui: TUI, rows: Row[], selected: string,
           cell(' ' + line, right, color)))
       }
       const position = reading ? (scroll + 1) + '/' + (more ? '…' : maxScroll + 1) : (current ? index + 1 : 0) + '/' + list.length
-      output.push(cell(' ' + position + '  Tab ' + (reading ? 'list' : 'details') +
+      if (content) output.push(split(cell(' Esc · sidebar', sidebar, colors.muted), ''))
+      else output.push(cell(' ' + position + '  Tab ' + (reading ? 'list' : 'details') +
         '  ↵ open  Esc ' + (prefs.nested ? 'back' : 'close') + '  ← → fold  PgUp/PgDn scroll  +/− width', width, colors.muted))
       return output.slice(0, total)
     },
     handleInput(data) {
+      if (pane) return pane.handleInput?.(data)
       const index = list.findIndex(r => r.id === selected)
       const row = list[index]
       if (matchesKey(data, 'escape')) return done({ id: selected })
@@ -150,6 +154,15 @@ export function board(tui: TUI, rows: Row[], selected: string,
     },
     handleMouse(event) {
       const left = event.x < sidebar
+      if (pane) {
+        if (!left) return pane.handleMouse?.({ ...event, x: event.x - sidebar - (sidebar ? 1 : 0) })
+        if (event.type === 'click' && event.button === 'left') {
+          const row = list[top + event.y - 1]
+          if (row && event.y > 0 && event.y <= height) done({ id: row.id })
+          pane.handleInput?.('\x1b')
+        }
+        return { handled: true }
+      }
       const index = top + event.y - 1
       if (event.type === 'wheel') {
         const delta = Math.sign(event.wheelDelta ?? 0) * 3

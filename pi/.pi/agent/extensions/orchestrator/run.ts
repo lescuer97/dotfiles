@@ -1,3 +1,4 @@
+import { mergedPackages } from './pull-requests.ts'
 import { createBroker } from './broker.ts'
 import { gateway } from './gateway.ts'
 import { listenSocket } from './socket.ts'
@@ -9,7 +10,7 @@ import { setup } from './environment.ts'
 import type { Pool } from './pool.ts'
 import { executionController } from './scheduler.ts'
 import { call, object, type ParentBus } from './rpc.ts'
-import { checkWorkspace } from './worktrees.ts'
+import { checkWorkspace, PendingMerges } from './worktrees.ts'
 import { repair } from './repair.ts'
 import { reviewPaths } from './review.ts'
 
@@ -34,11 +35,27 @@ export async function open(
     await setup(plan.cwd, main, 'orchestrator', confirm)
     const base = integrationBase(plan, state.milestones)
     const integrated = new Set(state.milestones.map(m => m.packageId))
+    let merged: Set<string> | undefined
     for (const pkg of plan.packages) {
       if (ids && !ids.includes(pkg.id)) continue
       if (integrated.has(pkg.id) || !pkg.blockers.every(id => integrated.has(id))) continue
+      if (pkg.blockers.length) {
+        merged ??= await mergedPackages(plan.cwd, directory, state.milestones).catch(error => {
+          notify(String(error), 'error')
+          return new Set<string>()
+        })
+      }
       stop.signal.throwIfAborted()
-      const tree = await controller.provision(pkg.id, base)
+      let tree
+      try {
+        tree = await controller.provision(pkg.id, base, merged)
+      } catch (error) {
+        if (!(error instanceof PendingMerges)) throw error
+        const existing = state.workspaces.find(w => w.packageId === pkg.id)
+        if (existing) ready.delete(existing.cwd)
+        notify(pkg.id + ' · ' + error.message + '. Merge on GitHub, then Resume.')
+        continue
+      }
       const occupied = state.attempts.some(a => a.packageId === pkg.id && active(a))
       await setup(plan.cwd, tree.cwd, 'worker', confirm, occupied)
       ready.add(tree.cwd)
@@ -139,6 +156,7 @@ export async function open(
       const tree = state.workspaces.find(w => w.packageId === id)
       if (!tree) throw Error('Start the plan first')
       if (!ready.has(tree.cwd)) await prepare([id])
+      if (!ready.has(tree.cwd)) throw Error('Waiting for prerequisite merges')
       checkWorkspace(plan.cwd, tree)
       await controller.review(id, reviewPaths(tree).all, flag === 'docs')
       return
@@ -170,6 +188,7 @@ export async function open(
       return plan
     },
     reload() {
+      ready.clear()
       plan = reviewPlan(source)
       fingerprint = plan.fingerprint
     },

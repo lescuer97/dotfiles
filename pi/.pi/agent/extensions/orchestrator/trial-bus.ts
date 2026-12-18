@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { ParentBus } from './rpc.ts'
 
 type Launch = { agent: string; cwd: string; task: string }
-type Request = { method: 'spawn'; params: Launch } | { method: 'status'; params: { id: string } }
+type Request = { method: 'spawn'; params: Launch } | { method: 'status' | 'stop'; params: { id: string } }
 
 export function trialBus() {
   const listeners = new Map<string, (value: unknown) => void>()
@@ -29,6 +29,11 @@ export function trialBus() {
         if (trial.loseReply) throw Error('lost acknowledgement')
       }
       const { runId, toolCallId } = job
+      if (method === 'stop') {
+        trial.observed = true
+        listeners.get(`subagents:rpc:v1:reply:${requestId}`)!({ version: 1, requestId, success: true, data: { runId, state: 'stopping' } })
+        return
+      }
       const processTerminal = { runId, version: 1, runnerProcessInstanceId: 'native', state: trial.observed ? 'observed' : 'pending' }
       const details = { runId, toolCallId: trial.ambiguous ? 'unrelated' : toolCallId, lifecycleStatus: { processTerminal } }
       listeners.get(`subagents:rpc:v1:reply:${requestId}`)!({ version: 1, requestId, success: true, data: { details } })

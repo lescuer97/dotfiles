@@ -66,14 +66,9 @@ test('plan revision protects external edits and keeps unrelated evidence', async
         draft: { commits: ['original'], paths: [['src.ts']], description: 'original' } }]
     }, context)
   })
-  const comments = ['src.ts · 22 Fix heading', 'src.ts · 34 Add labels']
   await editPlan(directory, source, {
-    input: async () => undefined, editor: async (_, text) => text,
-  }, 'feedback', 'WP1', comments)
-  const task = reviewPlan(source).packages[0].tasks.at(-1)!
-  assert.equal(task.id, 'T4')
-  assert.deepEqual(task.blockers, ['T1', 'T2'])
-  assert.ok(comments.every(note => task.title.includes(note)))
+    input: async () => undefined, editor: async (_, text) => text?.replace('First', 'Fix heading'),
+  }, 'edit')
   await withCoordinator(directory, createRegistry(), async harness => {
     const root = await harness.root(context)
     const run = await harness.snapshot(runDoc, root.id, context)

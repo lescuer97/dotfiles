@@ -56,3 +56,23 @@ test('live chat preserves the caret, manual edits and pending comments across Es
   assert.equal(draft.text, '')
   assert.equal(broker.localBus.listenerCount('draft.append'), 0)
 })
+
+test('plan chat keeps the sidebar and transcript beside a working composer', async () => {
+  const { editChat } = await import('./dashboard.ts')
+  const draft = { text: '', onAppend: () => () => {} }
+  const tui = { terminal: { rows: 20 }, requestRender() {} } as unknown as TUI
+  const ctx = { ui: { custom(factory: Parameters<import('./host.ts').Context['ui']['custom']>[0]) {
+    return new Promise(resolve => {
+      const view = factory(tui, {}, {}, resolve)
+      const frame = view.render(108)
+      assert.ok(frame.some(line => line.includes('Search plan') && line.includes('Review WP1')))
+      assert.ok(view.render(45).join('').includes('Review WP1'))
+      view.handleInput!('x')
+      view.handleInput!('\r')
+    })
+  } } } as unknown as import('./host.ts').Context
+  const sent = await editChat(ctx, draft, ['Review WP1'], {
+    rows: [{ id: 'plan', label: 'Search plan', details: [] }], prefs: { selected: 'plan' },
+  })
+  assert.equal(sent, 'x')
+})
