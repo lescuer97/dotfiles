@@ -86,19 +86,61 @@ function coordinator(pi: Host, host: Context) {
     }
   }
   let generation = 0
+  function forget(key: string) {
+    pool.forget(key)
+    runs.delete(key)
+    errors.delete(key)
+    status()
+  }
   const sidebar = sidebarBus({
     menu, remote, action: dispatch,
     version: () => driver.owner ? reader.version().then(v => generation + ':' + v) : driver.request('', 'version'),
     changed() { generation++; refresh?.() },
-  })
-  const changed = sidebar.changed
+  }, {
+    restore, attach, transition, askDraft, revoke,
+    configure: () => configure(project.root, ctx.ui),
+    create: (brief: string) => createPlan(project.root, brief, ctx.ui),
+    import: () => importPlan(project.root, ctx.ui),
+    editDraft: (key: string, source: Source, propose: boolean) => editDraft(key, source, ctx.ui, propose),
+    reconcile: (key: string, source: Source) => editPlan(key, source, ctx.ui, 'reconcile'),
+    async retire(key: string, source: Source, deleting: boolean, markdown: string) {
+      const result = await retire(key, source, pi.events, runs.get(key), deleting, markdown)
+      forget(key)
+      return result
+    },
+    async publish(key: string, name: string) {
+      const run = runs.get(key)
+      const source = run?.source ?? draftAt(key)
+      if (!source) throw Error('Plan unavailable')
+      const delivery = run ? { packages: (await run.controller.inspect()).milestones } : accepted(key)
+      if (!delivery || (!run && !existsSync(join(key, 'archived.json')))) throw Error('Delivery unavailable')
+      const title = readFileSync(source.path, 'utf8').split('\n')[0].replace(/^# +/, '') || basename(source.path)
+      const displayed = access.get(source.cwd)
+      return publish(source.cwd, key, delivery, name, title, async cwd => {
+        const latest = await githubAccess(cwd, true)
+        if (!displayed || JSON.stringify(latest) !== JSON.stringify(displayed)) throw Error('GitHub destination changed. Refresh first.')
+        return latest
+      })
+    },
+    async finish(key: string, mode: 'accept' | 'reject') {
+      const current = runs.get(key)
+      if (!current) throw Error('Plan unavailable')
+      const outcome = await finishLocal(current.source, key, await current.controller.inspect(), ctx.ui, mode)
+      if (outcome) {
+        renameSync(join(key, 'source.json'), join(key, 'archived.json'))
+        await current.close()
+        forget(key)
+      }
+      return outcome
+    },
+  }, () => !closed && ctx.isProjectTrusted())
+  const { commands, changed } = sidebar
   const status = () =>
     ctx.ui.setStatus(
       'orchestrator',
       (driver.owner ? runs.size + (runs.size === 1 ? ' coordinator' : ' coordinators') : 'Observer') + ' · Ctrl+Shift+O',
     )
-  async function remote(path: string, action: string, text?: string) {
-    if (closed || !ctx.isProjectTrusted()) throw Error('Coordinator unavailable')
+  async function remote(path: string, action: string, text?: string): Promise<string> {
     if (action === 'version') return generation + ':' + await reader.version()
     if (action === 'snapshot') return JSON.stringify(await localRows())
     const run = runs.get(path)
@@ -106,7 +148,7 @@ function coordinator(pi: Host, host: Context) {
     let finish!: () => void
     observerDone = new Promise(resolve => { finish = resolve })
     try {
-      if (!run && action === 'chat' && text) return await askDraft(path, text)
+      if (!run && action === 'chat' && text) return await commands.askDraft(path, text)
       if (!run) throw Error('Plan unavailable')
       if (action === 'pause') {
         await run.controller.pause()
@@ -121,9 +163,9 @@ function coordinator(pi: Host, host: Context) {
     }
   }
   const driver = connect(project.directory, sidebar.remote)
-  async function attach(source: Source, fingerprint: string) {
+  async function attach(source: Source, fingerprint = reviewPlan(source).fingerprint) {
     const key = project.location(source)
-    if (closed || !driver.owner) throw Error('Coordinator unavailable')
+    if (!driver.owner) throw Error('Coordinator unavailable')
     const existing = runs.get(key)
     if (existing) return existing
     if (attaching.has(key)) throw Error('Coordinator already opening')
@@ -143,18 +185,18 @@ function coordinator(pi: Host, host: Context) {
       attaching.delete(key)
     }
   }
-  async function restore() {
+  async function restore(): Promise<void> {
     if (driver.owner)
       for (const source of registrations()) {
         try {
-          await attach(source, reviewPlan(source).fingerprint)
+          await commands.attach(source)
         } catch (e) {
           errors.set(project.location(source), String(e))
         }
       }
     status()
   }
-  async function transition(source: Source, event: 'approve' | 'launch', expected: string) {
+  async function transition(source: Source, event: 'approve' | 'launch', expected: string): Promise<void> {
     const approvalOnly = event === 'approve'
     const key = project.location(source)
     if (existsSync(join(key, 'archived.json')))
@@ -163,7 +205,6 @@ function coordinator(pi: Host, host: Context) {
     if (previous.some(r => project.location(r) === key)) throw Error('Already registered. Refresh plans.')
     const plan = reviewPlan(source)
     if (plan.fingerprint !== expected) throw Error('Plan or checkout changed. Review again.')
-    if (closed) return
     if (approvalOnly) {
       approve(key, source, plan.fingerprint)
       prefs.selected = key + ':README'
@@ -172,7 +213,7 @@ function coordinator(pi: Host, host: Context) {
     }
     if (!approved(key, source)) throw Error('Approval changed. Review again.')
     if (runs.has(key)) throw Error('Already attached')
-    const run = await attach(source, plan.fingerprint)
+    const run = await commands.attach(source, plan.fingerprint)
     try {
       project.save(source)
       revoke(key)
@@ -265,7 +306,7 @@ function coordinator(pi: Host, host: Context) {
     if (!source || existsSync(join(key, 'archived.json'))) throw Error('Draft unavailable')
     return ask(key, source.cwd, reviewPlan(source), text)
   }
-  async function dispatch(action: string, key: string) {
+  async function dispatch(action: string, key: string): Promise<void | boolean> {
     if (action === 'takeover') return !driver.owner
     if (action === 'refresh' || action === 'probe') {
       if (driver.owner) for (const cwd of checkouts) checkGitHub(cwd, action === 'refresh')
@@ -287,14 +328,14 @@ function coordinator(pi: Host, host: Context) {
         return
       }
       if (action === 'configure') {
-        await configure(project.root, ctx.ui)
+        await commands.configure()
         return
       }
       if (action === 'new' || action === 'promote' || action === 'import') {
         const path =
           action === 'import'
-            ? await importPlan(project.root, ctx.ui)
-            : await createPlan(project.root, action === 'new' ? '' : conversation(ctx), ctx.ui)
+            ? await commands.import()
+            : await commands.create(action === 'new' ? '' : conversation(ctx))
         if (path) {
           prefs.selected = project.location({ cwd: project.root, path }) + ':README'
           prefs.folded = prefs.folded?.filter((id) => id !== 'section:review')
@@ -302,18 +343,7 @@ function coordinator(pi: Host, host: Context) {
         return
       }
       if (action.startsWith('pr ')) {
-        const run = runs.get(key)
-        const source = run?.source ?? draftAt(key)
-        if (!source) throw Error('Plan unavailable')
-        const delivery = run ? { packages: (await run.controller.inspect()).milestones } : accepted(key)
-        if (!delivery || (!run && !existsSync(join(key, 'archived.json')))) throw Error('Delivery unavailable')
-        const title = readFileSync(source.path, 'utf8').split('\n')[0].replace(/^# +/, '') || basename(source.path)
-        const displayed = access.get(source.cwd)
-        const result = await publish(source.cwd, key, delivery, action.slice(3), title, async cwd => {
-          const latest = await githubAccess(cwd, true)
-          if (!displayed || JSON.stringify(latest) !== JSON.stringify(displayed)) throw Error('GitHub destination changed. Refresh first.')
-          return latest
-        })
+        const result = await commands.publish(key, action.slice(3))
         if (result) await ctx.ui.select(clean(result), ['Back to plans'])
         return
       }
@@ -338,11 +368,7 @@ function coordinator(pi: Host, host: Context) {
           ].join('\n')))) return
           if (closed || project.location(source) !== key) throw Error('Coordinator changed. Refresh first.')
         }
-        const result = await retire(key, source, pi.events, run, deleting, markdown)
-        pool.forget(key)
-        runs.delete(key)
-        errors.delete(key)
-        status()
+        const result = await commands.retire(key, source, deleting, markdown)
         prefs.selected = result.backup ? 'section:review' : project.location(source) + ':README'
         prefs.folded = prefs.folded?.filter(id => id !== 'section:review')
         ctx.ui.notify(clean([result.backup ? 'Plan removed. Recovery file ' + result.backup : 'README ready for fresh review.',
@@ -352,34 +378,30 @@ function coordinator(pi: Host, host: Context) {
       if (action === 'editDraft' || action === 'proposeDraft') {
         const source = draftAt(key)
         if (!source || registered) throw Error('Draft changed. Refresh the sidebar.')
-        await editDraft(key, source, ctx.ui, action === 'proposeDraft')
+        await commands.editDraft(key, source, action === 'proposeDraft')
         prefs.selected = key + ':README'
         return
       }
-      if (action === 'reattach') {
+      if (action === 'reattach' || (action === 'reconcile' && !runs.has(key))) {
         if (!registered) throw Error('Missing registration. Restore the original checkout and run first.')
-        await attach(registered, reviewPlan(registered).fingerprint)
+        if (action === 'reconcile') await commands.reconcile(key, registered)
+        await commands.attach(registered)
         return
       }
       if (action === 'revoke') {
         if (registered) throw Error('This plan has started.')
-        revoke(key)
+        await commands.revoke(key)
         prefs.selected = key + ':README'
         prefs.folded = prefs.folded?.filter((id) => id !== 'section:review')
         return
       }
       if (operation === 'launch' || operation === 'approve') {
         const source = draftAt(key)
-        if (source) await transition(source, operation, revision)
-        return
-      }
-      if (action === 'reconcile' && registered && !runs.has(key)) {
-        await editPlan(key, registered, ctx.ui, 'reconcile')
-        await attach(registered, reviewPlan(registered).fingerprint)
+        if (source) await commands.transition(source, operation, revision)
         return
       }
       const current = runs.get(key)
-      if (!current && action === 'chat') return await conversationPane(ctx, key, action, text => askDraft(key, text))
+      if (!current && action === 'chat') return await conversationPane(ctx, key, action, text => commands.askDraft(key, text))
       if (!current) throw Error('Plan unavailable')
       if (/^(start|resume|review|milestone)/.test(action)) dispatchAllowed()
       if (action === 'delivery') {
@@ -404,17 +426,13 @@ function coordinator(pi: Host, host: Context) {
           return
         }
         if (choice !== 'accept' && choice !== 'reject') return
-        const finished = await finishLocal(source, key, state, ctx.ui, choice)
+        const finished = await commands.finish(key, choice)
         if (!finished) return
-        renameSync(join(key, 'source.json'), join(key, 'archived.json'))
         const outcome = choice === 'accept' ? 'Created ' + finalBranch(plan.fingerprint) : 'Rejected'
         ctx.ui.notify(clean([outcome + '. Plan archived. Original checkout unchanged.',
           ...finished.kept.map(path => 'Preserved worktree with ignored files · ' + path)].join('\n')))
-        await current.close()
-        runs.delete(key)
         prefs.selected = key + ':README'
         prefs.folded = prefs.folded?.filter(id => id !== 'section:archived')
-        status()
         return
       }
       await perform(ctx, current, action)
@@ -456,7 +474,7 @@ function coordinator(pi: Host, host: Context) {
     return false
   }
   return {
-    restore,
+    async restore() { await sidebar.ready; await commands.restore() },
     async panel() {
       return shell.open(async () => panel(await sidebar.menu()))
     },

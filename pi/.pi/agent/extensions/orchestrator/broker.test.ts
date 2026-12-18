@@ -33,18 +33,24 @@ test('comments preserve arrival order and isolate drafts even when package IDs o
 test('private sidebar bus carries scans, refreshes, actions and observer requests once', async t => {
   const { sidebarBus } = await import('./broker.ts')
   const events: string[] = []
+  let trusted = true
   const bus = sidebarBus({
     async menu() { return ['WP1'] },
     async version() { return 'v1' },
     async action(action, key) { events.push(key + ' ' + action) },
     async remote(key, action, message) { return [key, action, message].join(' ') },
     changed() { events.push('refresh') },
-  })
+  }, { restore: async () => events.push('restore') }, () => trusted)
   t.after(() => bus.close())
+  await bus.ready
+  await bus.commands.restore()
   assert.deepEqual(await bus.menu(), ['WP1'])
   assert.equal(await bus.version(), 'v1')
   await bus.action('resume', 'plan')
   assert.equal(await bus.remote('plan', 'chat', 'why'), 'plan chat why')
   bus.changed()
-  assert.deepEqual(events, ['plan resume', 'refresh'])
+  trusted = false
+  await assert.rejects(bus.action('resume', 'plan'), /unavailable/)
+  await assert.rejects(bus.commands.restore(), /unavailable/)
+  assert.deepEqual(events, ['restore', 'plan resume', 'refresh'])
 })

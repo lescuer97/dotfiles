@@ -3,13 +3,36 @@ import { formatComment } from './comment.ts'
 import { serialQueue } from './pool.ts'
 import { object } from './rpc.ts'
 
+const local = { logger: false, internalServices: false, skipProcessEventRegistration: true } as const
+
+// Local-only services keep typed arguments (including Sets) inside this process.
+// Clients capture only action names. Every invocation must reach a live broker.
+type Handlers = Record<string, (...args: any[]) => unknown>
+type Client<T extends Handlers> = {
+  [K in keyof T]: (...args: Parameters<T[K]>) => Promise<Awaited<ReturnType<T[K]>>>
+}
+
+export function services(broker: ServiceBroker, available: () => boolean) {
+  return function register<T extends Handlers>(name: string, handlers: T): Client<T> {
+    const actions: Record<string, (ctx: Context<{ args: unknown[] }>) => unknown> = {}
+    const client: Handlers = {}
+    for (const [key, handle] of Object.entries(handlers)) {
+      actions[key] = ctx => {
+        if (!available()) throw Error('Coordinator unavailable')
+        return handle(...ctx.params.args)
+      }
+      client[key] = async (...args) => {
+        if (!broker.started) throw Error('Coordinator unavailable')
+        return broker.call(name + '.' + key, { args })
+      }
+    }
+    broker.createService({ name, actions })
+    return client as Client<T>
+  }
+}
+
 export function createBroker(orchestratorId: string, checkout: (packageId?: string) => Promise<string>) {
-  const broker = new ServiceBroker({
-    nodeID: orchestratorId,
-    logger: false,
-    internalServices: false,
-    skipProcessEventRegistration: true,
-  })
+  const broker = new ServiceBroker({ ...local, nodeID: orchestratorId })
   const draft = {
     text: '',
     onAppend(append: (suffix: string) => void) {
@@ -55,35 +78,22 @@ export type ChatDraft = ReturnType<typeof createBroker>['draft']
 
 // Private to this dashboard, including before a plan has a run broker.
 // Never register UI capabilities on the editor socket.
-export function sidebarBus<T>(handlers: {
+export function sidebarBus<T, P extends Handlers>(handlers: {
   menu(): Promise<T>
   version(): Promise<string>
   action(action: string, key: string): Promise<void | boolean>
   remote(path: string, action: string, message?: string): Promise<string>
   changed(): void
-}) {
-  const broker = new ServiceBroker({ logger: false, internalServices: false, skipProcessEventRegistration: true })
-  broker.createService({
-    name: 'sidebar',
-    actions: {
-      menu: () => handlers.menu(),
-      version: () => handlers.version(),
-      action: (ctx: Context<{action: string; key: string}>) => handlers.action(ctx.params.action, ctx.params.key),
-      remote: (ctx: Context<{path: string; action: string; message?: string}>) =>
-        handlers.remote(ctx.params.path, ctx.params.action, ctx.params.message),
-    },
-  })
-  broker.localBus.on('sidebar.changed', handlers.changed)
+}, project: P, available: () => boolean) {
+  const broker = new ServiceBroker({ ...local })
+  const { changed, ...requests } = handlers
+  const register = services(broker, available)
+  const sidebar = register('sidebar', requests)
+  const commands = register('project', project)
+  broker.localBus.on('sidebar.changed', changed)
   const ready = broker.start()
-  async function request<R>(method: string, params = {}) {
-    await ready
-    return broker.call<R, object>('sidebar.' + method, params)
-  }
   return {
-    menu: () => request<T>('menu'),
-    version: () => request<string>('version'),
-    action: (action: string, key: string) => request<void | boolean>('action', { action, key }),
-    remote: (path: string, action: string, message?: string) => request<string>('remote', { path, action, message }),
+    ...sidebar, commands, ready,
     changed: () => broker.localBus.emit('sidebar.changed'),
     async close() { await ready; await broker.stop() },
   }
