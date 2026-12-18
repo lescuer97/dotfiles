@@ -1,3 +1,4 @@
+import { editChat } from './dashboard.ts'
 import { requestsDependencies } from './dependencies.ts'
 import { canOpenLazygit, openLazygit } from './lazygit.ts'
 import { existsSync } from 'node:fs'
@@ -362,6 +363,7 @@ async function resolveBlock(ctx: Context, run: Run, id: string) {
   if (!action) return
   if (action === 'lazygit') return perform(ctx, run, 'lazygit ' + id)
   if (action === 'diff') return diff(ctx, run, id)
+  if (action === 'chat' || action.startsWith('chat ')) return promptMessage(ctx, run, action)
   const [mode, requestId] = action.split(' ')
   if (mode === 'Retry' || mode === 'Skip') {
     const step = steps.find((a) => a.requestId === requestId)
@@ -393,6 +395,21 @@ async function resolveBlock(ctx: Context, run: Run, id: string) {
     await controller.repaired(id, 'Repeat independent checks on the current files. No further edits requested.')
   } else return perform(ctx, run, action)
   ctx.ui.notify(id + ' queued. Choose Resume to run verification and reviews.')
+}
+
+async function promptMessage(ctx: Context, run: Run, action: string, draft?: Run['draft']) {
+  const [mode, id] = action.split(' ')
+  const text = draft ? await editChat(ctx, draft)
+    : await ctx.ui.editor(mode === 'chat' ? 'Ask the orchestrator' : 'Guide ' + id)
+  if (!text?.trim()) return
+  const answer = await messageRun(run, action, text, ctx).catch(error => {
+    if (draft) draft.text = text + (draft.text ? '\n\n' + draft.text : '')
+    throw error
+  })
+  await show(ctx, [
+    { id: 'reply', label: mode === 'chat' ? 'Orchestrator' : 'Specialist', details: [answer] },
+    { id: 'back', label: 'Back to plan', action: 'back', details: [answer] },
+  ], {})
 }
 
 export async function perform(ctx: Context, run: Run, action: string): Promise<void> {
@@ -442,17 +459,7 @@ export async function perform(ctx: Context, run: Run, action: string): Promise<v
       break
     }
   }
-  if (mode === 'chat' || mode === 'steer') {
-    const text = await ctx.ui.editor(mode === 'chat' ? 'Ask the orchestrator' : 'Guide ' + id)
-    if (text?.trim()) {
-      const answer = await messageRun(run, action, text, ctx)
-      await show(ctx, [
-        { id: 'reply', label: mode === 'chat' ? 'Orchestrator' : 'Specialist', details: [answer] },
-        { id: 'back', label: 'Back to plan', action: 'back', details: [answer] },
-      ], {})
-    }
-    return
-  }
+  if (mode === 'chat' || mode === 'steer') return promptMessage(ctx, run, action, action === 'chat' ? run.draft : undefined)
   if (mode === 'edit' || mode === 'reconcile' || mode === 'propose' || mode === 'followup') {
     await run.controller.pause()
     await editPlan(run.directory, run.source, ctx.ui, mode, id)

@@ -292,3 +292,42 @@ test('agent updates share one pending sidebar refresh and discard stale rows', a
   await page
   assert.equal(refresh, undefined)
 })
+
+test('blocker and specialist prompts never consume general chat, and blank chat sends nothing', async () => {
+  const { perform } = await import('./panel.ts')
+  const draft = { text: 'General note', onAppend: () => () => {} }
+  let inspections = 0
+  const run = { draft, controller: { inspect() {
+    inspections++
+    return { attempts: [{ runId: 'worker', state: 'running', agent: 'worker' }] }
+  } } } as unknown as import('./panel.ts').Run
+  const prompts: string[] = []
+  const ctx = { ui: {
+    async editor(title: string, prefill?: string) {
+      prompts.push(title)
+      assert.equal(prefill, undefined)
+    },
+    custom(factory: Parameters<Context['ui']['custom']>[0]) {
+      return new Promise(resolve => {
+        const tui = { terminal: { rows: 20 }, requestRender() {} } as unknown as TUI
+        const view = factory(tui, {}, {}, resolve)
+        const rows = view.render(100)
+        const y = rows.findIndex(line => line.includes('Send guidance'))
+        if (y >= 0) {
+          view.handleMouse!({ type: 'click', button: 'left', x: 2, y } as TuiMouseEvent)
+          return
+        }
+        view.handleInput!(' ')
+        view.handleInput!('\r')
+      })
+    },
+  }} as unknown as Context
+  await perform(ctx, run, 'chat request')
+  await perform(ctx, run, 'steer worker')
+  assert.deepEqual(prompts, ['Ask the orchestrator', 'Guide worker'])
+  assert.equal(draft.text, 'General note')
+  draft.text = ''
+  await perform(ctx, run, 'chat')
+  assert.equal(inspections, 1) // Only the activity lookup before the guidance prompt.
+  assert.equal(draft.text, '')
+})

@@ -1,7 +1,13 @@
 import { isKeyRelease, isKeyRepeat, matchesKey, truncateToWidth, type Component, type TUI } from '@earendil-works/pi-tui'
 import { board } from './board.ts'
 import type { Context } from './host.ts'
+import type { ChatDraft } from './broker.ts'
 import { inline } from './inline.ts'
+
+export function editChat(ctx: Context, draft: ChatDraft) {
+  return ctx.ui.custom<string | undefined>((tui, _theme, _keys, done) =>
+    inline(tui, 'Ask the orchestrator', draft.text, true, done, draft), {})
+}
 
 type Page = <T>(factory: (tui: TUI, done: (value: T) => void) => Component) => Promise<T>
 
