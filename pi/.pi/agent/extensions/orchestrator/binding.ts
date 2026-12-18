@@ -30,6 +30,7 @@ export type Attempt = {
   check: string; state: 'reserved' | 'running' | 'uncertain' | 'needs-check' | 'implemented' | 'verified' | 'blocked' | 'skipped'
   need?: 'dependencies' | 'network'
   resolveInputs?: string
+  resolvesRequestId?: string
   steering?: string
   verificationException?: string
   correctable?: boolean

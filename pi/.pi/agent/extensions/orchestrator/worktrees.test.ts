@@ -2,15 +2,17 @@ import assert from 'node:assert/strict'
 import { testCheckout } from './test-fixture.ts'
 import { revise } from './revisions.ts'
 import { ensureIntegration } from './integration.ts'
-import { readFileSync, writeFileSync, renameSync } from 'node:fs'
+import { readFileSync, writeFileSync, renameSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { bindPlan, git, reviewPlan } from './binding.ts'
 import { provisionWorkspace } from './worktrees.ts'
 import { exerciseScheduler } from './scheduler-trial.ts'
-import { executionController } from './scheduler.ts'
+import { executionController, inspectExecution } from './scheduler.ts'
 import { messageRun, type Run } from './panel.ts'
 import type { Context } from './host.ts'
+import { createBroker, services, type Receipt } from './broker.ts'
+import { verifyDependencies } from './dependencies.ts'
 import { trialBus } from './trial-bus.ts'
 import { exerciseReview } from './review-trial.ts'
 
@@ -264,22 +266,44 @@ test('operator-authorized dependency acquisition verifies artifacts before retry
   assert.equal(trial.calls.length, 1)
   await controller.resume()
   trial.observed = true
-  const complete = async (sha256 = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad') => {
+  const { broker } = createBroker('resolver', async () => tree.cwd)
+  t.after(() => broker.stop())
+  const register = services(broker, () => true)
+  controller.connectSettlement(register('worker', { settle: controller.settle, reconcile: controller.reconcile }),
+    register('dependencies', { verify: verifyDependencies }))
+  await broker.start()
+  const receipts: Receipt[] = []
+  broker.localBus.on('command.receipt', receipt => receipts.push(receipt))
+  const complete = async (sha256 = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', path = 'input.lock') => {
     const { runId, toolCallId, agent, cwd } = trial.calls.at(-1)!
     assert.equal(agent, 'dependency-resolver')
     assert.equal(cwd, tree.cwd)
     const output = JSON.stringify({ check: 'Verify all dependency inputs for T1', passed: true,
-      evidence: 'Verified lock and fixtures', artifacts: [{ path: 'input.lock', sha256 }] })
-    await controller.native(runId, { runId, toolCallId, mode: 'single', success: true, state: 'complete',
-      results: [{ agent, success: true, output }] })
+      evidence: 'Verified lock and fixtures', artifacts: [{ path, sha256 }] })
+    const event = { runId, toolCallId, mode: 'single', success: true, state: 'complete', results: [{ agent, success: true, output }] }
+    assert.equal(await controller.native(runId, event), true)
+    assert.equal(await controller.native(runId, event), false)
+    const [verify, settlement] = receipts.slice(-2)
+    assert.equal(receipts.filter(r => r.action === 'dependencies.verify').length, 1)
+    receipts.length = 0
+    assert.equal(verify.action, 'dependencies.verify')
+    assert.equal(settlement.action, 'worker.settle')
+    assert.equal(verify.parentId, settlement.requestId)
   }
   writeFileSync(join(tree.cwd, 'input.lock'), 'abc')
   await complete('0'.repeat(64))
   assert.equal(trial.calls.length, 2)
   assert.match((await controller.inspect()).attempts[0].evidence!, /Unverified dependency/)
+  symlinkSync('input.lock', join(tree.cwd, 'linked.lock'))
+  for (const path of ['missing.lock', 'linked.lock']) {
+    await ask()
+    await complete(undefined, path)
+    const { attempts } = await controller.inspect()
+    assert.deepEqual(attempts.map(a => [a.requestId, a.state]), [[request, 'blocked']])
+  }
   await ask()
   await complete()
-  assert.deepEqual(trial.calls.map(c => c.agent), ['worker', 'dependency-resolver', 'dependency-resolver', 'worker'])
+  assert.deepEqual(trial.calls.map(c => c.agent), ['worker', ...Array(4).fill('dependency-resolver'), 'worker'])
   assert.match(trial.calls.at(-1)!.task, /Verified lock and fixtures/)
   const [debug] = await controller.completed({ terminal: 'observed', success: true, summary: 'ready', runId: trial.calls.at(-1)!.runId })
   await controller.completed({ ...denied, runId: debug })
@@ -304,4 +328,27 @@ test('targeted stop releases only the selected runner after exact exit proof', a
   const { attempts } = await controller.inspect()
   assert.deepEqual(attempts.map(a => [a.runId, a.state]), [[one, 'blocked'], [two, 'running']])
   await assert.rejects(controller.stopRunner(one), /no longer running/)
+})
+
+test('terminal before report and concurrent stop settle a matching worker once', async t => {
+  const { directory, source, open } = await fixture(t)
+  await open('WP1')
+  const trial = trialBus()
+  const controller = executionController(trial.bus, directory, source)
+  const [runId] = await controller.start()
+  const { toolCallId } = trial.calls[0]
+  trial.observed = true
+  const report = { runId, toolCallId, mode: 'single', success: true, state: 'complete',
+    results: [{ agent: 'worker', success: true, output: JSON.stringify({ implemented: true, summary: 'ready' }) }] }
+  assert.equal(await controller.native(runId), false)
+  assert.equal(await controller.native(runId, { ...report, toolCallId: 'stale' }), false)
+  assert.equal(await controller.settle('wrong-request', { runId, terminal: 'observed', success: true, summary: 'stale' }), false)
+  await Promise.all([
+    controller.native(runId, report).then(changed => assert.equal(changed, true)),
+    assert.rejects(controller.stopRunner(runId), /no longer running/),
+    controller.native(runId, report).then(changed => assert.equal(changed, false)),
+  ])
+  assert.equal(await controller.native(runId), false)
+  assert.deepEqual(trial.calls.map(c => c.agent), ['worker', 'debug'])
+  assert.deepEqual((await controller.inspect()).attempts.map(a => a.state), ['implemented', 'running'])
 })

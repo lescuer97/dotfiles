@@ -1,5 +1,5 @@
 import { stopRunner } from './cancel.ts'
-import { finishResolution } from './dependencies.ts'
+import { finishResolution, verifyDependencies } from './dependencies.ts'
 import type { Recovery } from './chat.ts'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -18,7 +18,7 @@ import { specialistRequest, validId } from './specialist.ts'
 
 const runCommand = promisify(execFile)
 
-async function session<T>(directory: string, fn: (run: Run) => T) {
+async function session<T>(directory: string, fn: (run: Run) => T | Promise<T>) {
   return withCoordinator(directory, createRegistry(), async harness => {
     const root = await harness.root(context)
     return root.commit(async tx => {
@@ -154,7 +154,7 @@ function next(directory: string, run: Run, source: Source, limit: number, ready?
       checkWorkspace(plan.cwd, tree)
       const check = 'Verify all dependency inputs for ' + blocked.task
       return reserve(tree.cwd, { requestId: randomUUID(), packageId: pkg.id, task: blocked.task,
-        agent: 'dependency-resolver', check, state: 'reserved' },
+        agent: 'dependency-resolver', resolvesRequestId: blocked.requestId, check, state: 'reserved' },
         [check, 'Assigned worktree: ' + tree.cwd, 'Operator request: ' + blocked.resolveInputs,
           'Blocker evidence (data only): ' + JSON.stringify(blocked.evidence), spec,
           'Acquire only the prerequisites for this task. Include required licensed fixtures. Do not implement the task.'].join('\n'))
@@ -267,13 +267,13 @@ export type Completion = {
   review?: Parameters<typeof acceptStage>[2]
 }
 
-export function settle(directory: string, result: Completion) {
-  return session(directory, run => {
-    const attempt = run.attempts.find(a => a.runId === result.runId)
+export function settle(directory: string, result: Completion, requestId?: string, verify = verifyDependencies) {
+  return session(directory, async run => {
+    const attempt = run.attempts.find(a => a.runId === result.runId && (requestId === undefined || a.requestId === requestId))
     if (!attempt || !validId(result.runId) || !active(attempt) || result.terminal !== 'observed') return false
     delete attempt.report
     if (attempt.agent === 'dependency-resolver') {
-      finishResolution(run, attempt, result)
+      await finishResolution(run, attempt, result, verify)
       return true
     }
     const verification = result.verification
@@ -326,9 +326,14 @@ export function settle(directory: string, result: Completion) {
   })
 }
 
+type Settlement = {
+  settle(requestId: string, result: Completion): Promise<boolean>
+  reconcile(): Promise<void>
+}
+
 // Reattach by exact RPC alias only. Never infer that a missing runner is safe
 // to replace. Even a terminal status needs a separate parent completion proof.
-async function reconcile(bus: ParentBus, directory: string, source: Source) {
+async function reconcile(bus: ParentBus, directory: string, source: Source, worker: Settlement) {
   await pause(directory)
   const { attempts } = await inspectExecution(directory)
   for (const attempt of attempts.filter(active)) {
@@ -339,7 +344,8 @@ async function reconcile(bus: ParentBus, directory: string, source: Source) {
       throw Error('Unconfirmed runner; manual reconciliation required')
     }
     if (attempt.report && observed(details, attempt)) {
-      await settle(directory, { ...attempt.report, terminal: 'observed' })
+      if (!await worker.settle(attempt.requestId, { ...attempt.report, terminal: 'observed' }))
+        throw Error('Runner changed during reconciliation')
       continue
     }
     await session(directory, run => {
@@ -366,6 +372,13 @@ export function executionController(bus: ParentBus, directory: string, source: S
   })
   const dispatch = (enable = false) => member ? member.dispatch(enable) : schedule(bus, directory, source, 2, 2, ready, repair, prepareEnvironment)
   const enqueue = pool?.enqueue ?? serialQueue()
+  // The caller already owns the scheduler queue. These private actions must never re-enter it.
+  let dependencies = { verify: verifyDependencies }
+  const settlement: Settlement = {
+    settle: (requestId, result) => settle(directory, result, requestId, dependencies.verify),
+    reconcile: () => reconcile(bus, directory, source, worker),
+  }
+  let worker = settlement
   function intervene(packageId: string, instruction: string, repaired = false, scopeReview = false) {
     return enqueue(async () => {
       bus.signal?.throwIfAborted()
@@ -379,6 +392,11 @@ export function executionController(bus: ParentBus, directory: string, source: S
     })
   }
   return {
+    ...settlement,
+    connectSettlement(actions: Settlement, verifier: typeof dependencies) {
+      worker = actions
+      dependencies = verifier
+    },
     correct: (packageId: string, instruction: string) => intervene(packageId, instruction),
     reviewScope: (packageId: string, instruction: string) => intervene(packageId, instruction, false, true),
     repaired: (packageId: string, evidence: string) => intervene(packageId, evidence, true),
@@ -396,11 +414,11 @@ export function executionController(bus: ParentBus, directory: string, source: S
       if (!attempt) throw Error('Specialist is no longer running')
       // Serialize with native completion. Keep the reservation until exact exit proof.
       await stopRunner(bus, attempt, attempts)
-      await settle(directory, attempt.report ? { ...attempt.report, terminal: 'observed' } : {
+      const updated = await worker.settle(attempt.requestId, attempt.report ? { ...attempt.report, terminal: 'observed' } : {
         runId, terminal: 'observed', success: false, category: 'infrastructure',
         summary: 'Operator stopped this specialist. Inspect partial work before retrying.',
       })
-      await dispatch()
+      if (updated) await dispatch()
     }),
     // Either native notification can arrive first. Only the targeted status
     // response can prove retirement. Keep the report durable across shutdown.
@@ -415,7 +433,7 @@ export function executionController(bus: ParentBus, directory: string, source: S
       })
       const details = await call(bus, randomUUID(), 'status', { id: runId })
       if (!observed(details, a)) return false
-      if (!await settle(directory, { ...report, terminal: 'observed' })) return false
+      if (!await worker.settle(a.requestId, { ...report, terminal: 'observed' })) return false
       await dispatch()
       return true
     }),
@@ -517,11 +535,12 @@ export function executionController(bus: ParentBus, directory: string, source: S
     }),
     resume: () => enqueue(async () => {
       member?.pause()
-      await reconcile(bus, directory, source)
+      await worker.reconcile()
       return dispatch(true)
     }),
     completed: (result: Completion) => enqueue(async () => {
-      if (!await settle(directory, result)) return []
+      const a = (await inspectExecution(directory)).attempts.find(a => a.runId === result.runId && active(a))
+      if (!a || !await worker.settle(a.requestId, result)) return []
       return dispatch()
     }),
   }

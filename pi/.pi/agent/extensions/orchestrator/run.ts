@@ -18,6 +18,7 @@ import { executionController } from './scheduler.ts'
 import { call, object, type ParentBus } from './rpc.ts'
 import { checkWorkspace, PendingMerges } from './worktrees.ts'
 import { misplaced, repair } from './repair.ts'
+import { verifyDependencies } from './dependencies.ts'
 import { reviewPaths } from './review.ts'
 
 export async function open(
@@ -119,6 +120,8 @@ export async function open(
   })
   const worker = register('worker', {
     native: controller.native,
+    settle: controller.settle,
+    reconcile: controller.reconcile,
     retry: controller.retry,
     async stop(id: string) {
       await controller.stopRunner(id)
@@ -133,6 +136,8 @@ export async function open(
       return 'Guidance ' + await steer(bus, directory, id, text)
     },
   })
+  const dependencies = register('dependencies', { verify: verifyDependencies })
+  controller.connectSettlement(worker, dependencies)
   const blocker = register('blocker', { resolve: controller.steerBlocked })
   const review = register('review', {
     proposal: controller.proposal, step: controller.reviewStep, scope: controller.reviewScope,

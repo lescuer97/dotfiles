@@ -1,3 +1,5 @@
+import { createBroker, services } from './broker.ts'
+import { verifyDependencies } from './dependencies.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { writeFileSync, readFileSync } from 'node:fs'
@@ -55,4 +57,45 @@ test('retry preserves edits, archives failed checks, and requires resume and ind
   assert.match(calls[2].task, /check failed/)
   assert.equal((calls[2] as { acceptance?: {level:string} }).acceptance?.level, 'none')
   assert.equal(readFileSync(file, 'utf8'), 'work in progress')
+})
+
+test('resume replays a proven early report through worker settlement exactly once', { timeout: 90000 }, async t => {
+  const { temp, cwd } = testCheckout(t)
+  git(cwd, 'switch', '--detach', 'HEAD')
+  const source = { cwd, path: 'example.md' }
+  writeFileSync(join(cwd, source.path), '## WP1 — Search\n- [ ] T1 — Save filters\n  - Done when: Filters persist\n')
+  const plan = reviewPlan(source)
+  const directory = join(temp, 'state')
+  await bindPlan(directory, source, plan.fingerprint)
+  ensureIntegration(directory, source)
+  const trial = trialBus()
+  const controller = executionController(trial.bus, directory, source)
+  await controller.provision('WP1', plan.head)
+  const [runId] = await controller.start()
+  const { toolCallId } = trial.calls[0]
+  assert.equal(await controller.native(runId, { runId, toolCallId, mode: 'single', success: true, state: 'complete',
+    results: [{ agent: 'worker', success: true, output: JSON.stringify({ implemented: true, summary: 'ready' }) }] }), false)
+  const reopened = executionController(trial.bus, directory, source)
+  const { broker } = createBroker('recovery', async () => cwd)
+  t.after(() => broker.stop())
+  const register = services(broker, () => true)
+  reopened.connectSettlement(register('worker', { settle: reopened.settle, reconcile: reopened.reconcile }),
+    register('dependencies', { verify: verifyDependencies }))
+  await broker.start()
+  const calls = t.mock.method(broker, 'call')
+  trial.ambiguous = true
+  trial.observed = true
+  await assert.rejects(reopened.resume(), /Unconfirmed runner/)
+  const pending = await reopened.inspect()
+  assert.equal(pending.paused, true)
+  assert.equal(pending.attempts[0].report?.summary, 'ready')
+  assert.equal(trial.calls.length, 1)
+  trial.ambiguous = false
+  await reopened.resume()
+  trial.observed = false
+  await reopened.resume()
+  assert.deepEqual(trial.calls.map(c => c.agent), ['worker', 'debug'])
+  assert.deepEqual(calls.mock.calls.map(c => c.arguments[0]).sort(), [
+    'worker.reconcile', 'worker.reconcile', 'worker.reconcile', 'worker.settle',
+  ])
 })
