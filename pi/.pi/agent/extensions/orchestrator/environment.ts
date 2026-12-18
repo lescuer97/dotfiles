@@ -126,7 +126,33 @@ async function freePort() {
   return address.port
 }
 
-export async function setup(project: string, cwd: string, role: Role, confirm: Confirm, verifyOnly=false): Promise<void> {
+export class SetupRequired extends Error {
+  readonly token: string
+  constructor(digest: string) {
+    super('Workspace setup requires approval')
+    this.token = randomUUID() + ':' + digest
+  }
+}
+
+function checkoutId(project: string, cwd: string, admin: string) {
+  const stat = lstatSync(admin)
+  return hash(JSON.stringify([project, cwd, admin, stat.ino, stat.birthtimeMs])).slice(0, 20)
+}
+
+function approvalDigest(id: string, role: Role, raw: string) {
+  return hash(JSON.stringify([id, role, raw]))
+}
+
+export function setupPreview(project: string, cwd: string, token: string) {
+  const raw = config(project)
+  const id = checkoutId(project, cwd, git(cwd, 'rev-parse', '--absolute-git-dir'))
+  if (approvalDigest(id, 'worker', raw) !== token.split(':')[1]) return
+  return clean([cwd, 'Run setup or retry incomplete setup here. Trust this recipe for future project worktrees.',
+    'Commands can use local shell permissions and copy files.', '', raw].join('\n'))
+}
+
+export async function setup(project: string, cwd: string, role: Role, confirm: Confirm, verifyOnly=false,
+  decision?: 'background' | { token: string }): Promise<void> {
   project = realpathSync(project)
   cwd = realpathSync(cwd)
   const raw = config(project)
@@ -137,14 +163,16 @@ export async function setup(project: string, cwd: string, role: Role, confirm: C
   const provision = parse(raw)
   delete provision.scheduler
   const recipe = Object.keys(provision).length ? JSON.stringify(provision) : ''
-  if (!recipe && !existsSync(path)) return
+  if (!recipe && !existsSync(path) && typeof decision !== 'object') return
   const common = (dir: string) => git(dir, 'rev-parse', '--path-format=absolute', '--git-common-dir')
   if (project === cwd || common(project) !== common(cwd) || git(cwd, 'rev-parse', '--show-toplevel') !== cwd) {
     throw Error('Setup requires a separate linked worktree')
   }
   const admin = git(cwd, 'rev-parse', '--absolute-git-dir')
-  const stat = lstatSync(admin)
-  const id = hash(JSON.stringify([project, cwd, admin, stat.ino, stat.birthtimeMs])).slice(0, 20)
+  const id = checkoutId(project, cwd, admin)
+  const expected = approvalDigest(id, role, raw)
+  if (typeof decision === 'object' && decision.token.split(':')[1] !== expected)
+    throw Error('Configuration or checkout changed during approval')
   const digest = hash(project + '\0' + recipe)
   mkdirSync(root, { recursive: true, mode: 0o700 })
   const db = new DatabaseSync(path)
@@ -173,10 +201,11 @@ export async function setup(project: string, cwd: string, role: Role, confirm: C
     }
     if (verifyOnly) throw Error('Wait for active attempts to finish before applying environment setup.')
     if (previous?.ready === 0) throw Error('Incomplete environment setup. Inspect the worktree before retrying.')
-    if (previous?.ready === -1 && !await confirm('Incomplete environment setup. Retry in place?', cwd + '\n' + raw))
-      throw Error('Incomplete environment setup. Retry declined.')
     const trusted = db.prepare('SELECT 1 FROM setups WHERE digest=? AND ready=1').get(digest)
-    if (recipe && !trusted && !await confirm('Trust project setup for this and future worktrees?',
+    if (decision === 'background' && (previous?.ready === -1 || (recipe && !trusted))) throw new SetupRequired(expected)
+    if (!decision && previous?.ready === -1 && !await confirm('Incomplete environment setup. Retry in place?', cwd + '\n' + raw))
+      throw Error('Incomplete environment setup. Retry declined.')
+    if (!decision && recipe && !trusted && !await confirm('Trust project setup for this and future worktrees?',
       (project + '\nRuns local shell commands and copies files. Trust applies until this configuration changes.\n' + raw)
         .replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '?'))) {
       throw Error('Environment setup declined')
@@ -198,7 +227,8 @@ export async function setup(project: string, cwd: string, role: Role, confirm: C
         return builtins[name]
       })
     }
-    if (config(project) !== raw || realpathSync(cwd) !== cwd || git(cwd, 'rev-parse', '--absolute-git-dir') !== admin) {
+    if (config(project) !== raw || realpathSync(cwd) !== cwd || git(cwd, 'rev-parse', '--absolute-git-dir') !== admin ||
+        checkoutId(project, cwd, admin) !== id) {
       throw Error('Configuration or checkout changed during approval')
     }
     if (previous) {

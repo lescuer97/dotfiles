@@ -108,3 +108,65 @@ for (const fail of [false, true]) test('general chat keeps later arrivals on ' +
   assert.equal(JSON.parse(readFileSync(join(cwd, 'input'), 'utf8')).message, 'Review!')
   assert.equal(draft.text, fail ? 'Review!\n\n' + later : later)
 })
+
+test('background setup leaves chat mounted and editable until the operator opens its finding', async t => {
+  const { testCheckout } = await import('./test-fixture.ts')
+  const { git } = await import('./binding.ts')
+  const { mkdirSync } = await import('node:fs')
+  const { setup, SetupRequired } = await import('./environment.ts')
+  const { temp, cwd } = testCheckout(t)
+  const tree = join(temp, 'worker')
+  git(cwd, 'worktree', 'add', '--detach', '--no-checkout', tree, 'HEAD')
+  mkdirSync(join(cwd, '.pi'))
+  writeFileSync(join(cwd, '.pi/environment.toml'), '[worker]\ncommands=["exit 1"]')
+  const old = process.env.PI_CODING_AGENT_DIR
+  process.env.PI_CODING_AGENT_DIR = join(temp, 'agent')
+  t.after(() => {
+    if (old === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = old
+  })
+  let shell!: Component
+  const tui = { terminal: { rows: 24 }, requestRender() {} } as unknown as TUI
+  const { ctx, open } = dashboard({ ui: {
+    custom(factory: Parameters<Context['ui']['custom']>[0]) {
+      return new Promise(resolve => { shell = factory(tui, {}, {}, resolve) })
+    },
+  }} as unknown as Context)
+  const sent: string[] = []
+  const decisions: string[] = []
+  let token = ''
+  const run = { directory: temp, plan: { cwd }, draft: { text: 'Keep', onAppend: () => () => {} },
+    chat: { send(text: string) { sent.push(text) } },
+    execution: { inspect: () => ({ workspaces: [{ cwd: tree, packageId: 'WP1', pendingSetup: token }] }) },
+    workspace: { decline(id: string) { decisions.push(id) } },
+  } as unknown as Run
+  const done = open(async () => {
+    await perform(ctx, run, 'chat')
+    await perform(ctx, run, 'setup WP1 ' + token)
+    return true
+  })
+  const paint = () => shell.render(118).join('')
+  paint()
+  await setImmediate()
+  assert.match(paint(), /Keep/)
+  await assert.rejects(setup(cwd, tree, 'worker', ctx.ui.confirm, false, 'background'), e => {
+    assert.ok(e instanceof SetupRequired)
+    token = e.token
+    return true
+  })
+  shell.handleInput!('!')
+  shell.handleInput!('\r')
+  paint()
+  await setImmediate()
+  assert.deepEqual(sent, ['Keep!'])
+  paint()
+  shell.handleInput!('\x1b')
+  paint()
+  await setImmediate()
+  assert.match(paint(), /Decline setup/)
+  shell.handleInput!('x')
+  shell.handleInput!('\r')
+  paint()
+  await done
+  assert.deepEqual(decisions, ['WP1'])
+})

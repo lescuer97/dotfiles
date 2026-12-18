@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { temporaryDirectory, testCheckout } from './test-fixture.ts'
 import { git } from './binding.ts'
@@ -113,4 +113,64 @@ test('environment editor validates and saves on submit', async t => {
   mkdirSync(linked)
   symlinkSync(join(project, '.pi'), join(linked, '.pi'))
   await assert.rejects(configure(linked, { editor: async () => undefined }), /linked/)
+})
+
+test('background setup releases the reservation and waits for a current operator decision', async t => {
+  const { bindPlan, reviewPlan } = await import('./binding.ts')
+  const { ensureIntegration } = await import('./integration.ts')
+  const { executionController } = await import('./scheduler.ts')
+  const { trialBus } = await import('./trial-bus.ts')
+  const { attention } = await import('./attention.ts')
+  const { setupPreview } = await import('./environment.ts')
+  const { temp, cwd } = testCheckout(t)
+  const old = process.env.PI_CODING_AGENT_DIR
+  process.env.PI_CODING_AGENT_DIR = join(temp, 'pi')
+  t.after(() => {
+    if (old === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = old
+  })
+  const directory = join(temp, 'state')
+  const source = { cwd, path: 'example.md' }
+  git(cwd, 'switch', '--detach', 'HEAD')
+  writeFileSync(join(cwd, source.path), '# Example\n## WP1 — Check\n- [ ] T1 — Check\n  - Done when: Checked\n')
+  const plan = reviewPlan(source)
+  await bindPlan(directory, source, plan.fingerprint)
+  ensureIntegration(directory, source)
+  const trial = trialBus()
+  const noPrompt = async () => assert.fail('Unexpected prompt')
+  const connect = () => executionController(trial.bus, directory, source, undefined, undefined, undefined,
+    dir => setup(cwd, dir, 'worker', noPrompt, false, 'background'))
+  const controller = connect()
+  const tree = await controller.provision('WP1', plan.head)
+  const [worker] = await controller.start()
+  const path = join(cwd, '.pi/environment.toml')
+  mkdirSync(join(cwd, '.pi'), { recursive: true })
+  const recipe = '[worker]\ncommands=["echo approved >> receipt"]'
+  writeFileSync(path, recipe)
+  assert.deepEqual(await controller.completed({ runId: worker, terminal:'observed', success:true, summary:'done' }), [])
+  const restored = connect()
+  const state = await restored.inspect()
+  assert.equal(state.paused, false)
+  assert.equal(state.attempts.length, 1)
+  assert.equal(state.attempts[0].state, 'implemented')
+  const token = state.workspaces[0].pendingSetup!
+  assert.ok(token)
+  assert.match(setupPreview(cwd, tree.cwd, token)!, /echo approved/)
+  assert.deepEqual(attention(directory, 'Example', plan, state).map(r => r.action), ['setup WP1 ' + token])
+  const receipt = join(tree.cwd, 'receipt')
+  const approve = () => restored.approveSetup('WP1', token,
+    dir => setup(cwd, dir, 'worker', noPrompt, false, { token }))
+  writeFileSync(path, recipe + '\n# changed')
+  assert.equal(setupPreview(cwd, tree.cwd, token), undefined)
+  await assert.rejects(approve(), /changed/)
+  assert.equal(existsSync(receipt), false)
+  writeFileSync(path, recipe)
+  await restored.pause()
+  await approve()
+  await assert.rejects(approve(), /changed/)
+  assert.equal(trial.calls.length, 1)
+  assert.equal((await restored.inspect()).workspaces[0].pendingSetup, undefined)
+  await restored.resume()
+  assert.equal(trial.calls[1].agent, 'debug')
+  assert.equal(readFileSync(receipt, 'utf8'), 'approved\n')
 })

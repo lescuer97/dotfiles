@@ -68,6 +68,7 @@ export async function revise(directory: string, source: Source, markdown: string
       const retired = run.attempts.filter(a => a.stage ? packages.has(a.packageId) : tasks.has(a.task))
       const rounds = run.rounds.filter(r => packages.has(r.packageId))
       state.attempts = run.attempts.filter(a => !retired.includes(a))
+      for (const tree of state.workspaces) if (packages.has(tree.packageId)) delete tree.pendingSetup
       state.rounds = run.rounds.filter(r => !rounds.includes(r))
       // Preserve audit receipts without applying old guidance to new requirements.
       const corrections = run.corrections.filter(c => tasks.has(c.task) || packages.has(c.task))

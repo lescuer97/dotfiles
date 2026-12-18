@@ -8,7 +8,7 @@ import { withCoordinator } from './durable.ts'
 import { parsePlan } from './plan.ts'
 
 export type Source = { cwd: string; path: string }
-export type Workspace = { packageId: string; cwd: string; branch: string; base: string; gitDir: string }
+export type Workspace = { packageId: string; cwd: string; branch: string; base: string; gitDir: string; pendingSetup?: string }
 
 export type Stage = 'scope' | 'simplify' | 'document' | 'final' | 'standards' | 'spec' | 'security' | 'draft'
 export const canSkip = (stage?: Stage) => !!stage && stage !== 'scope' && stage !== 'draft'

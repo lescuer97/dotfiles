@@ -4,6 +4,7 @@ import { canOpenNeovim } from './tmux.ts'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { board, type Row } from './board.ts'
+import { setupPreview } from './environment.ts'
 import { attention } from './attention.ts'
 import { misplaced } from './repair.ts'
 import { integration } from './integration.ts'
@@ -378,6 +379,18 @@ export async function conversationPane(ctx: Context, directory: string, action: 
 
 export async function perform(ctx: Context, run: Run, action: string): Promise<void> {
   const [mode, id, flag] = action.split(' ')
+  if (mode === 'setup') {
+    const tree = (await run.execution.inspect()).workspaces.find(w => w.packageId === id)
+    if (!tree || !flag || tree.pendingSetup !== flag) throw Error('Setup request changed. Refresh first.')
+    const preview = setupPreview(run.plan.cwd, tree.cwd, flag)
+    const details = [id, preview ?? 'Configuration or checkout changed. Discard this request and Resume to review setup again.']
+    const rows = [{ id: 'decline', action: 'decline', label: 'Decline setup and pause plan', details }]
+    if (preview) rows.push({ id: 'approve', action: 'approve', label: 'Trust setup and continue', details })
+    const choice = await show(ctx, rows, { nested: true })
+    if (choice === 'approve' && preview) await run.workspace.approve(id, flag)
+    if (choice === 'decline') await run.workspace.decline(id, flag)
+    return
+  }
   if (mode === 'nvim') return run.editor.open(id)
   if (mode === 'draft') {
     const { draft, groups } = await run.review.proposal(id)

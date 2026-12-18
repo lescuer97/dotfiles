@@ -7,6 +7,12 @@ export function attention(key: string, title: string, plan: ReturnType<typeof re
   const rows: Row[] = []
   for (const pkg of plan.packages) {
     if (state.milestones.some(m => m.packageId === pkg.id)) continue
+    const tree = state.workspaces.find(w => w.packageId === pkg.id)
+    if (tree?.pendingSetup) rows.push({
+      id: key + ':setup-' + pkg.id, label: title + ' · ' + pkg.id + ' · Review workspace setup',
+      action: 'setup ' + pkg.id + ' ' + tree.pendingSetup, tone: 'warn',
+      details: [pkg.title, tree.cwd, 'Setup needs approval before verification can continue.'],
+    })
     const review = state.reviews.findLast(r => r.packageId === pkg.id)
     const current = new Map(state.attempts.filter(a => a.packageId === pkg.id &&
       (a.stage ? review && a.round === review.round : pkg.tasks.some(t => t.id === a.task)))
@@ -29,6 +35,8 @@ export function attention(key: string, title: string, plan: ReturnType<typeof re
         ...(a.evidence ? [a.evidence] : []), 'Request ' + a.requestId)
     }
     for (const a of blocked) {
+      if (a.repair) details.push('Repair ' + a.repair.status + ' · ' + a.repair.description,
+        'Inspect files before retrying or repeating checks. No automatic replay.')
       details.push('', (a.stage ? 'Round ' + a.round + ' · ' + a.stage : a.task) + ' · ' + a.agent,
         a.need ? 'Permission · ' + a.need + ' · choose an action' : a.category ?? a.check, a.evidence || 'No evidence recorded.')
     }

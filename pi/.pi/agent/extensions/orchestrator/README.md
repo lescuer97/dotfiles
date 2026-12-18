@@ -155,6 +155,8 @@ For a blocked task, choose **Retry worker** to revisit the existing files or **R
 
 Pi reads `.pi/environment.toml` from the project checkout. Under `[environment]`, list Git-ignored files in `copy` and dependency inputs such as a package manifest or lockfile in `watch`. Paths are relative to the checkout. The destination directory must exist. Pi preserves differing local copies and reports the conflict.
 
+If background verification needs setup approval, Pi releases the unstarted reservation and adds **Review workspace setup** under **Needs Attention**. Finish your current chat or edit, then review the checkout and recipe. **Trust setup and continue** approves that recipe for the project. A paused plan still requires Resume. Esc leaves the request pending. **Decline setup and pause plan** clears the request. If the recipe changed, discard the stale request and review the current recipe on Resume.
+
 Changed recipes apply to idle worktrees after trust approval. Pi checks watched inputs again before dispatching debug. Creating, editing or removing a watched file reruns setup, so use repeatable commands. A failed file copy, command or input recording pauses verification. Resume to retry after fixing the cause. Removing a recipe does not undo earlier commands or delete copied files.
 
 ## Dependencies discovered during work

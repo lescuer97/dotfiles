@@ -21,7 +21,7 @@ export function checkWorkspace(project: string, workspace: Workspace) {
 
 // Only call after authorizing local worktree creation. Pin the target commit seen
 // by the caller; never merge, switch, reset, prune or adopt an unrecorded tree.
-export async function provisionWorkspace(directory: string, source: Source, packageId: string, expectedBase: string, verifiedMerges?: ReadonlySet<string>) {
+export async function provisionWorkspace(directory: string, source: Source, packageId: string, expectedBase: string, verifiedMerges?: ReadonlySet<string>): Promise<Workspace> {
   return withCoordinator(directory, createRegistry(), async harness => {
     const root = await harness.root(context)
     const plan = reviewPlan(source)

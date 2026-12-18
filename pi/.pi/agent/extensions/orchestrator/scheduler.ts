@@ -1,4 +1,5 @@
 import { misplaced, repair as applyRepair } from './repair.ts'
+import { SetupRequired } from './environment.ts'
 import { stopRunner } from './cancel.ts'
 import { finishResolution, verifyDependencies } from './dependencies.ts'
 import type { Recovery } from './chat.ts'
@@ -75,7 +76,7 @@ function candidate(run: Run, source: Source, packageId: string, human?: string) 
   if (!tree) return false
   checkWorkspace(source.cwd, tree)
   if (round && reviewPaths(tree).all.some(path => !round.paths.includes(path))) return false
-  if (!human && blocked.some(a => a.repair)) return false
+  if (tree.pendingSetup || (!human && blocked.some(a => a.repair))) return false
   return { attempts, round, blocked, task, tree }
 }
 
@@ -137,7 +138,7 @@ function next(directory: string, run: Run, source: Source, limit: number, ready?
   const verified = (id: string) => last.get(id)?.state === 'verified'
   for (const pkg of plan.packages) {
     const tree = run.workspaces.find(w => w.packageId === pkg.id)
-    if (!tree || (ready && !ready(tree.cwd)) || run.milestones.some(m => m.packageId === pkg.id)) continue
+    if (!tree || tree.pendingSetup || (ready && !ready(tree.cwd)) || run.milestones.some(m => m.packageId === pkg.id)) continue
     // Every milestone includes the previous integration tip. A newly declared
     // dependency may be approved while the package still has its original base.
     const baseIndex = run.milestones.findIndex(m => m.tip === tree.base)
@@ -181,6 +182,8 @@ function next(directory: string, run: Run, source: Source, limit: number, ready?
       pkg.tasks.find(t => !last.has(t.id) && t.blockers.every(verified))
     if (!item) continue
     checkWorkspace(plan.cwd, tree)
+    if (eligible && pkg.blockers.length && !attempts.some(a => a.packageId === pkg.id) &&
+        !eligible({ ...tree }, snapshot(run))) continue
     const previous = last.get(item.id)
     const agent = previous ? 'debug' : 'worker'
     const requestId = randomUUID()
@@ -227,7 +230,7 @@ async function schedule(bus: ParentBus, directory: string, source: Source, limit
     const live = state.attempts.filter(active)
     if (!state.paused && live.length < limit && live.every(a => a.state === 'running')) {
       for (const tree of state.workspaces) {
-        if ((!ready || ready(tree.cwd)) && state.attempts.some(a => a.packageId === tree.packageId && a.state === 'blocked'))
+        if (!tree.pendingSetup && (!ready || ready(tree.cwd)) && state.attempts.some(a => a.packageId === tree.packageId && a.state === 'blocked'))
           await repair.correctAutomatic(tree.packageId)
       }
     }
@@ -255,13 +258,16 @@ async function schedule(bus: ParentBus, directory: string, source: Source, limit
         id = details.runId ?? details.asyncId
       } catch (error) {
         failure = error
-        if (!(error instanceof CapacityFull)) throw error
+        if (!(error instanceof CapacityFull || error instanceof SetupRequired)) throw error
       } finally {
         await root.commit(async tx => {
           const state = await tx.doc(runDoc, root.id)
           const attempts = state.attempts
           if (!spawnRequested || failure instanceof CapacityFull) {
-            if (!spawnRequested) state.paused = true
+            if (failure instanceof SetupRequired) {
+              const tree = state.workspaces.find(w => w.cwd === entry.params.cwd)!
+              tree.pendingSetup = failure.token
+            } else if (!spawnRequested) state.paused = true
             state.attempts = attempts.filter(a => a.requestId !== entry.requestId)
             return
           }
@@ -279,6 +285,11 @@ async function schedule(bus: ParentBus, directory: string, source: Source, limit
             attempt.evidence = failure instanceof Error ? failure.message : 'Missing or duplicate launch ID'
           }
         }, context)
+      }
+      if (failure instanceof SetupRequired) {
+        hooks?.changed?.()
+        slot--
+        continue
       }
       if (failure instanceof CapacityFull) {
         if (hooks) throw failure
@@ -427,6 +438,27 @@ export function executionController(bus: ParentBus, directory: string, source: S
     reconcile: () => reconcile(bus, directory, source, worker),
   }
   let worker = settlement
+  function decideSetup(packageId: string, token: string, apply?: (cwd: string) => Promise<void>) {
+    return enqueue(async () => {
+      function current(run: Run) {
+        bus.signal?.throwIfAborted()
+        const tree = run.workspaces.find(w => w.packageId === packageId)
+        if (!tree || !token || tree.pendingSetup !== token || reviewPlan(source).fingerprint !== run.approval?.fingerprint ||
+            run.attempts.some(a => a.packageId === packageId && active(a)))
+          throw Error('Setup request changed. Refresh first.')
+        checkWorkspace(source.cwd, tree)
+        return tree
+      }
+      if (apply) await apply(await session(directory, run => current(run).cwd))
+      const paused = await session(directory, run => {
+        delete current(run).pendingSetup
+        if (!apply) run.paused = true
+        return run.paused
+      })
+      if (paused) member?.pause()
+      else await dispatch()
+    })
+  }
   async function correctAutomatic(id: string) {
     bus.signal?.throwIfAborted()
     if (member && !member.granted()) throw Error('No current scheduler grant')
@@ -488,6 +520,8 @@ export function executionController(bus: ParentBus, directory: string, source: S
       worker = actions
       dependencies = verifier
     },
+    approveSetup: (id: string, token: string, apply: (cwd: string) => Promise<void>) => decideSetup(id, token, apply),
+    declineSetup: (id: string, token: string) => decideSetup(id, token),
     grant,
     wake: () => enqueue(() => dispatch()),
     correctAutomatic,

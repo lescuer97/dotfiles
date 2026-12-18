@@ -61,6 +61,10 @@ export async function open(
         notify(pkg.id + ' · ' + error.message + '. Merge on GitHub, then Resume.')
         continue
       }
+      if (tree.pendingSetup) {
+        ready.delete(tree.cwd)
+        continue
+      }
       const occupied = state.attempts.some(a => a.packageId === pkg.id && active(a))
       await workspace.install(tree.cwd, 'worker', occupied)
       ready.add(tree.cwd)
@@ -84,7 +88,7 @@ export async function open(
       repair: (id: string, description: string, evidence: string): Promise<string> =>
         workspace.repair(id, description, evidence, true),
     },
-    cwd => workspace.install(cwd, 'worker'),
+    cwd => workspace.install(cwd, 'worker', false, 'background'),
     {
       dispatch: (): Promise<string | undefined> => scheduler.dispatch(),
       available,
@@ -124,8 +128,13 @@ export async function open(
     integration: () => ensureIntegration(directory, source),
     provision: controller.provision,
     repair: controller.repair,
-    install: (cwd: string, role: 'worker' | 'orchestrator', verifyOnly = false) =>
-      setup(plan.cwd, cwd, role, confirm, verifyOnly),
+    install: (cwd: string, role: 'worker' | 'orchestrator', verifyOnly = false, decision?: 'background' | { token: string }) =>
+      setup(plan.cwd, cwd, role, confirm, verifyOnly, decision),
+    approve: (id: string, token: string): Promise<void> => controller.approveSetup(id, token, async cwd => {
+      await workspace.install(cwd, 'worker', false, { token })
+      ready.add(cwd)
+    }),
+    decline: controller.declineSetup,
   })
   const worker = register('worker', {
     native: controller.native,

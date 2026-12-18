@@ -23,6 +23,7 @@ test('plan revision protects external edits and keeps unrelated evidence', async
     const root = await harness.root(context)
     await root.commit(async tx => {
       const state = await tx.doc(runDoc, root.id)
+      state.workspaces.push({ packageId: 'WP1', cwd, gitDir: 'fixture', branch: 'fixture', base: 'fixture', pendingSetup: 'old' })
       state.attempts = ['T1', 'T2'].map(task => ({ task, requestId: task, packageId: 'WP1', agent: 'debug', check: 'ok', state: 'verified' }))
       state.corrections = [{packageId:'WP1',task:'T1',human:false,instruction:'stale',rounds:[],
         retired:[{...state.attempts[0],runId:'old-correction'}]}]
@@ -35,6 +36,7 @@ test('plan revision protects external edits and keeps unrelated evidence', async
   await withCoordinator(directory, createRegistry(), async harness => {
     const root = await harness.root(context)
     const run = await harness.snapshot(runDoc, root.id, context)
+    assert.equal(run?.workspaces[0].pendingSetup, undefined)
     assert.equal(run?.attempts?.[0].task, 'T2')
     assert.equal(run?.revisions?.at(-1)?.retired[0].task, 'T1')
     assert.equal(run?.paused, true)
