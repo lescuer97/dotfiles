@@ -109,19 +109,28 @@ export async function publish(cwd: string, directory: string, delivery: Delivery
 
 // Local milestones and GitHub merges may have different commit IDs (squash/rebase).
 // Verify the merged prefix against the reviewed trees and the live final ref.
-export async function mergedPackages(cwd: string, directory: string, packages: Milestone[], check = githubAccess) {
+export type MergeEvidence = {
+  kind: 'local' | 'waiting' | 'verified'
+  merged: Set<string>
+  destination?: string
+  tip?: string
+}
+
+export async function verifyMerges(cwd: string, directory: string, packages: Milestone[], check = githubAccess): Promise<MergeEvidence> {
   const binding = join(directory, 'github.json')
   const run = githubCommands(cwd, 30000)
   if (!existsSync(binding)) {
     const destination = await publishingDestination(run)
-    return new Set(destination ? [] : packages.map(m => m.packageId))
+    return destination ? { kind: 'waiting', destination: destination.repo, merged: new Set() }
+      : { kind: 'local', merged: new Set(packages.map(m => m.packageId)) }
   }
   const access = await check(cwd, true)
   if (!access || readFileSync(binding, 'utf8') !== JSON.stringify({ repo: access.repo, base: access.base }))
     throw Error('Cannot verify GitHub destination')
   const rows = publishingRows(directory, { packages }, access)
   const ref = 'refs/heads/' + rows[0].base
-  const tip = (await run('git', 'ls-remote', '--heads', access.url, ref)).split('\t')[0]
+  const finalTip = async () => (await run('git', 'ls-remote', '--heads', access.url, ref)).split('\t')[0]
+  const tip = await finalTip()
   if (!tip) throw Error('Missing remote final branch')
   await run('git', 'fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', access.url, tip)
   let previous = packages[0].target
@@ -141,5 +150,7 @@ export async function mergedPackages(cwd: string, directory: string, packages: M
     if (previous === tip) break
   }
   if (previous !== tip) throw Error('Remote final branch differs from approved PR history')
-  return merged
+  // The PR and tree checks may span several network round trips.
+  if (await finalTip() !== tip) throw Error('Remote final branch moved during verification')
+  return { kind: merged.size === packages.length ? 'verified' : 'waiting', destination: access.repo, tip, merged }
 }

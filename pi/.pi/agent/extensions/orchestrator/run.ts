@@ -4,12 +4,13 @@ import { messageRun } from './panel.ts'
 import { inspectAgent } from './inspector.ts'
 import { record, steer } from './chat.ts'
 import { stopAgents } from './cancel.ts'
-import { mergedPackages } from './pull-requests.ts'
+import { verifyMerges } from './pull-requests.ts'
+import { mergeGate } from './merge-gate.ts'
 import { createBroker, services } from './broker.ts'
 import { gateway } from './gateway.ts'
 import { listenSocket } from './socket.ts'
 import { randomUUID } from 'node:crypto'
-import { active, bindPlan, integrationBase, reviewPlan, type Source } from './binding.ts'
+import { active, bindPlan, integrationBase, reviewPlan, type Source, type Milestone } from './binding.ts'
 import { clean, type Host, type Context } from './host.ts'
 import { ensureIntegration, integration } from './integration.ts'
 import { setup } from './environment.ts'
@@ -45,7 +46,7 @@ export async function open(
       if (ids && !ids.includes(pkg.id)) continue
       if (integrated.has(pkg.id) || !pkg.blockers.every(id => integrated.has(id))) continue
       if (pkg.blockers.length) {
-        merged ??= await mergedPackages(plan.cwd, directory, state.milestones).catch(error => {
+        merged ??= await github.verifyMerges(state.milestones).then(result => result.merged).catch(error => {
           notify(String(error), 'error')
           return new Set<string>()
         })
@@ -77,6 +78,16 @@ export async function open(
     emit: (name, data) => pi.events.emit(name, data),
   }
   const available = () => !stop.signal.aborted && ctx.isProjectTrusted()
+  const gate = mergeGate(
+    milestones => github.verifyMerges(milestones),
+    (): Promise<unknown> => controller.wake(),
+    result => {
+      if (stop.signal.aborted) return
+      if (result.state === 'waiting') ready.delete(result.cwd)
+      if (result.state !== 'refreshed') notify(result.reason, 'error')
+      changed()
+    },
+  )
   const controller = executionController(
     bus,
     directory,
@@ -92,6 +103,11 @@ export async function open(
     {
       dispatch: (): Promise<string | undefined> => scheduler.dispatch(),
       available,
+      invalidate: gate.clear,
+      eligible: (tree, state) => {
+        const pkg = plan.packages.find(p => p.id === tree.packageId)
+        return !!pkg && gate.eligible(tree, state.milestones, pkg.blockers, fingerprint)
+      },
       changed,
       failed: error => notify(String(error), 'error'),
     },
@@ -122,6 +138,9 @@ export async function open(
   const { broker, draft } = createBroker(orchestratorId, id => workspace.checkout(id))
   let socket: Awaited<ReturnType<typeof listenSocket>> | undefined
   const register = services(broker, available, directory)
+  const github = register('github', {
+    verifyMerges: (milestones: Milestone[]) => verifyMerges(plan.cwd, directory, milestones),
+  })
   const scheduler = register('scheduler', { dispatch: controller.grant })
   const workspace = register('workspace', {
     checkout,
@@ -193,6 +212,7 @@ export async function open(
       const next = reviewPlan(source)
       await bindPlan(directory, source, next.fingerprint)
       ready.clear()
+      gate.clear()
       plan = next
       fingerprint = next.fingerprint
     },

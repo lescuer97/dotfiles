@@ -1,4 +1,3 @@
-import { mergedPackages } from './pull-requests.ts'
 import { existsSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
@@ -44,8 +43,8 @@ export async function provisionWorkspace(directory: string, source: Source, pack
       if (existing && git(plan.cwd, 'merge-base', milestone.tip, existing.base) !== milestone.tip) advance = true
     }
     if (pkg.blockers.length) {
-      const merged = verifiedMerges ?? await mergedPackages(plan.cwd, directory, run.milestones)
-      const pending = pkg.blockers.filter(id => !merged.has(id))
+      // Never fetch while holding the durable writer. Missing proof keeps the package waiting.
+      const pending = pkg.blockers.filter(id => !verifiedMerges?.has(id))
       if (pending.length) throw new PendingMerges('Waiting for final branch merges: ' + pending.join(', '))
     }
     if (existing) {

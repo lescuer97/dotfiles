@@ -9,6 +9,9 @@ import { bindPlan, git, reviewPlan } from './binding.ts'
 import { provisionWorkspace } from './worktrees.ts'
 import { exerciseScheduler } from './scheduler-trial.ts'
 import { executionController, inspectExecution } from './scheduler.ts'
+import { verifyMerges } from './pull-requests.ts'
+import { mergeGate } from './merge-gate.ts'
+import { Pool } from './pool.ts'
 import { messageRun, type Run } from './panel.ts'
 import type { Context } from './host.ts'
 import { createBroker, services, type Receipt } from './broker.ts'
@@ -38,7 +41,10 @@ async function fixture(t: TestContext, independent = false, markdown?: string) {
   - Done when: Preferences persist`)
   await bindPlan(directory, source, reviewPlan(source).fingerprint)
   const main = ensureIntegration(directory, source)
-  const open = (id: string, expected = base) => provisionWorkspace(directory, source, id, expected)
+  const open = async (id: string, expected = base) => {
+    const evidence = expected === base ? undefined : await verifyMerges(cwd, directory, (await inspectExecution(directory)).milestones)
+    return provisionWorkspace(directory, source, id, expected, evidence?.merged)
+  }
   return { cwd, base, main, open, directory, source }
 }
 
@@ -128,8 +134,37 @@ Never publish.`)
   assert.equal(updated.base, first)
   assert.equal(readFileSync(join(updated.cwd, 'expenses.js'), 'utf8'), 'partial')
   assert.equal(readFileSync(join(updated.cwd, 'schema.js'), 'utf8'), 'fixture')
+  // A package can sit provisioned behind another run until its remote prerequisite disappears.
+  const pool = new Pool(1)
+  let occupied = 1, remoteTip = first
+  const other = pool.register('other', { count: async () => occupied, launch: async () => undefined })
+  const failed: string[] = []
+  let launched: string[] = []
+  const gate = mergeGate(async () => remoteTip === first
+    ? { kind: 'verified', tip: first, merged: new Set(['WP1']) }
+    : { kind: 'waiting', tip: base, merged: new Set() },
+    async () => { launched = await queued.wake() }, result => { if (result.state !== 'refreshed') failed.push(result.reason) })
+  const queued = executionController(trial.bus, directory, source, pool, undefined, undefined, undefined, {
+    invalidate: gate.clear,
+    eligible: (tree, state) => gate.eligible(tree, state.milestones, ['WP1'], original),
+  })
+  const before = trial.calls.length
+  await queued.resume()
+  remoteTip = base
+  occupied = 0
+  await pool.enqueue(() => other.dispatch())
+  await t.waitFor(() => assert.match(failed[0], /Check merges/))
+  assert.equal(trial.calls.length, before)
+  remoteTip = first
+  await queued.resume()
+  await t.waitFor(() => assert.equal(launched.length, 1), { timeout: 10000 })
+  assert.equal(trial.calls.length, before + 1)
+  assert.equal(trial.calls.at(-1)?.cwd, updated.cwd)
+  const [a] = launched
+  await queued.pause()
+  pool.forget(directory)
   await open('WP3', first)
-  const [a, b] = await c.resume()
+  const [b] = await c.resume()
   await implement(a, 'expenses.js', 'Recorded')
   await implement(b, 'csv.js', 'Imported')
   const second = await approve('WP2', 'expenses.js')

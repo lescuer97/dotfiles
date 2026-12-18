@@ -4,7 +4,7 @@ import { writeFileSync, readFileSync } from 'node:fs'
 import { temporaryDirectory } from './test-fixture.ts'
 import { join } from 'node:path'
 import { git } from './binding.ts'
-import { mergedPackages, publish, publishingRows } from './pull-requests.ts'
+import { verifyMerges, publish, publishingRows } from './pull-requests.ts'
 
 test('package drafts go to final in order, then final targets master without advancing it', async t => {
   const cwd = temporaryDirectory(t)
@@ -44,6 +44,11 @@ if (process.argv.includes('draft=true')) {
   console.log(JSON.stringify(pull))
 } else console.log(JSON.stringify(pulls))
 `, { mode: 0o755 })
+  git(cwd, 'remote', 'add', 'origin', url)
+  git(cwd, 'remote', 'add', 'upstream', 'git@github.com:team/demo.git')
+  assert.deepEqual(await verifyMerges(cwd, cwd, packages), { kind: 'local', merged: new Set(['WP1','WP2']) })
+  git(cwd, 'remote', 'set-url', 'origin', 'git@github.com:team/demo.git')
+  assert.deepEqual(await verifyMerges(cwd, cwd, packages), { kind: 'waiting', destination: remote.repo, merged: new Set() })
   const open = (name: string) =>
     publish(cwd, cwd, delivery, name, 'Test', async () => remote)
   await assert.rejects(open('Final'), /Merge WP1/)
@@ -63,15 +68,24 @@ if (process.argv.includes('draft=true')) {
     Object.assign(pulls[i], {merged_at:'today', merge_commit_sha:merged})
     writeFileSync(file, JSON.stringify(pulls))
   }
-  const verified = () => mergedPackages(cwd, cwd, packages, async () => remote)
-  assert.deepEqual([...await verified()], [])
+  const verified = () => verifyMerges(cwd, cwd, packages, async (_, fresh) => {
+    assert.equal(fresh, true)
+    return remote
+  })
+  await assert.rejects(verifyMerges(cwd, cwd, packages, async () => undefined), /Cannot verify/)
+  await assert.rejects(verifyMerges(cwd, cwd, packages, async () => ({ ...remote, repo: 'other/repo' })), /Cannot verify/)
+  assert.deepEqual([...(await verified()).merged], [])
   merge(0)
-  assert.deepEqual([...await verified()], ['WP1'])
+  const first = git(url, 'rev-parse', branch)
+  assert.deepEqual(await verified(), { kind: 'waiting', destination: remote.repo, tip: first, merged: new Set(['WP1']) })
+  git(url, 'update-ref', 'refs/heads/' + branch, target, first)
+  await assert.rejects(verified(), /Unverified|differs/)
+  git(url, 'update-ref', 'refs/heads/' + branch, first, target)
   assert.equal(await open('WP2'), 'pr/1')
   await assert.rejects(open('Final'), /Merge WP2/)
   merge(1)
-  assert.deepEqual([...await verified()], ['WP1', 'WP2'])
-  await assert.rejects(mergedPackages(cwd, cwd, [{ ...packages[0], tip: target }, packages[1]], async () => remote), /Unverified/)
+  assert.deepEqual(await verified(), { kind: 'verified', destination: remote.repo, tip: git(url,'rev-parse',branch), merged: new Set(['WP1','WP2']) })
+  await assert.rejects(verifyMerges(cwd, cwd, [{ ...packages[0], tip: target }, packages[1]], async () => remote), /Unverified/)
   assert.equal(await open('Final'), 'pr/2')
   assert.equal(git(url, 'rev-parse', 'master'), target)
   assert.equal(git(cwd, 'rev-parse', 'HEAD'), target)
