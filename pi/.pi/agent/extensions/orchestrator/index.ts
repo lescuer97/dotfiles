@@ -110,7 +110,8 @@ function coordinator(pi: Host, host: Context) {
     editDraft: (key: string, source: Source, propose: boolean) => editDraft(key, source, ctx.ui, propose),
     reconcile: (key: string, source: Source) => editPlan(key, source, ctx.ui, 'reconcile'),
     async retire(key: string, source: Source, deleting: boolean, markdown: string) {
-      const result = await retire(key, source, pi.events, runs.get(key), deleting, markdown)
+      const result = await retire(key, source, pi.events, runs.get(key), deleting, markdown,
+        () => !closed && driver.owner && ctx.isProjectTrusted() && project.location(source) === key)
       forget(key)
       return result
     },

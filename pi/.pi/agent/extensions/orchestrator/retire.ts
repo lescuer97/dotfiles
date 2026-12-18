@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { git, type Source } from './binding.ts'
+import { commandContext } from './broker.ts'
 import { stopAgents } from './cancel.ts'
 import { integration } from './integration.ts'
 import type { Run } from './panel.ts'
@@ -11,8 +12,17 @@ import { checkWorkspace } from './worktrees.ts'
 
 // A replacement must work even when opening the old coordinator failed to bind the new README.
 export async function retire(directory: string, source: Source, bus: ParentBus, run: Run | undefined,
-  remove: boolean, markdown: string) {
+  remove: boolean, markdown: string, owns: () => boolean) {
+  const requestId = commandContext.getStore()?.requestId
+  const started = !existsSync(join(directory, 'archived.json')) && existsSync(join(directory, 'session.sqlite'))
   function check() {
+    if (!owns()) throw Error('Coordinator changed. Refresh first.')
+    if (started) {
+      const file = join(directory, 'source.json')
+      if (realpathSync(file) !== file) throw Error('Unexpected registration path')
+      const entry = JSON.parse(readFileSync(file, 'utf8')).source
+      if (entry?.cwd !== source.cwd || entry.path !== source.path) throw Error('Plan registration changed')
+    }
     if (realpathSync(source.path) !== source.path || readFileSync(source.path, 'utf8') !== markdown)
       throw Error('README changed. Refresh and select the action again.')
     if (remove && !/^\.scratch\/[^/]+\/README\.md$/.test(relative(source.cwd, source.path)))
@@ -22,18 +32,25 @@ export async function retire(directory: string, source: Source, bus: ParentBus, 
   mkdirSync(directory, { recursive: true, mode: 0o700 })
   if (realpathSync(directory) !== directory) throw Error('Unexpected coordinator directory')
   let state: Awaited<ReturnType<typeof inspectExecution>> | undefined
-  if (!existsSync(join(directory, 'archived.json')) && existsSync(join(directory, 'session.sqlite'))) {
-    if (run) await run.execution.pause()
-    else await pause(directory)
-    state = await (run ? run.execution.inspect() : inspectExecution(directory))
-    if (run) await run.worker.stopAll(state)
-    else await stopAgents(bus, state)
+  if (started) {
+    if (run) {
+      await run.execution.pause()
+      state = await run.execution.inspect()
+      check()
+      await run.worker.stopAll(state, check)
+    } else {
+      // The project lease owns recovery when the changed README prevents binding.
+      await pause(directory)
+      state = await inspectExecution(directory)
+      check()
+      await stopAgents(bus, state, check)
+    }
     check()
   }
   await run?.close()
   const backup = remove ? join(dirname(source.path), '.cancelled-' + randomUUID() + '.md') : undefined
   check()
-  writeFileSync(join(directory, 'cancelled.json'), JSON.stringify({source, backup}), {flag:'wx', mode:0o600})
+  writeFileSync(join(directory, 'cancelled.json'), JSON.stringify({source, backup, requestId}), {flag:'wx', mode:0o600})
   if (backup) renameSync(source.path, backup)
   const kept: string[] = []
   // A cancelled run may have unfinished edits. Never force-remove those worktrees.

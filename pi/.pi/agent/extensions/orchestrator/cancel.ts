@@ -8,7 +8,7 @@ import { validId } from './specialist.ts'
 
 type State = Awaited<ReturnType<typeof inspectExecution>>
 
-export async function stopRunner(bus: ParentBus, attempt: Attempt, attempts: Attempt[]) {
+export async function stopRunner(bus: ParentBus, attempt: Attempt, attempts: Attempt[], check?: () => void) {
   const alias = 'rpc-spawn-' + attempt.requestId
   const lookup = (id: string) => call(bus, randomUUID(), 'status', { id })
   const status = await lookup(alias)
@@ -20,6 +20,7 @@ export async function stopRunner(bus: ParentBus, attempt: Attempt, attempts: Att
   if (observed(status, runner)) return
   // A stop receipt only means the request was accepted. A runner can also
   // exit between lookup and stop, in which case the RPC rejects the request.
+  check?.()
   try {
     const receipt = await call(bus, randomUUID(), 'stop', { id })
     if (receipt.runId !== id || receipt.state !== 'stopping') throw Error('Unexpected stop receipt')
@@ -34,8 +35,8 @@ export async function stopRunner(bus: ParentBus, attempt: Attempt, attempts: Att
   throw Error('Waiting for ' + attempt.task + ' to exit. Retry cancellation after shutdown.')
 }
 
-export async function stopAgents(bus: ParentBus, state: State): Promise<void> {
+export async function stopAgents(bus: ParentBus, state: State, check?: () => void): Promise<void> {
   if (!state.paused) throw Error('Pause the coordinator before cancelling')
-  const results = await Promise.allSettled(state.attempts.filter(active).map(a => stopRunner(bus, a, state.attempts)))
+  const results = await Promise.allSettled(state.attempts.filter(active).map(a => stopRunner(bus, a, state.attempts, check)))
   for (const result of results) if (result.status === 'rejected') throw result.reason
 }
