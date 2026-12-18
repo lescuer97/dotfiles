@@ -105,6 +105,7 @@ function coordinator(pi: Host, host: Context) {
     changed() { generation++; refresh?.() },
   }, {
     restore, attach, transition, askDraft, revoke,
+    chatSkills: () => chatSkills(pi).map(({ name, description }) => ({ name, description })),
     configure: () => configure(project.root, ctx.ui),
     create: (brief: string) => createPlan(project.root, brief, ctx.ui),
     import: () => importPlan(project.root, ctx.ui),
@@ -143,6 +144,7 @@ function coordinator(pi: Host, host: Context) {
     },
   }, () => !closed && ctx.isProjectTrusted(), project.directory, githubAccess)
   const { commands, changed } = sidebar
+  ctx.ui.chatSkills = commands.chatSkills
   const status = () =>
     ctx.ui.setStatus(
       'orchestrator',

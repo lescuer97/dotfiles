@@ -87,6 +87,7 @@ test('review five selections in three Neovim windows and submit one edited chat'
     }
     t.diagnostic('Neovim focused left and Lazygit displaying changes right in General, WP1 and WP2')
     let editor!: Component
+    ctx.ui.chatSkills = async () => [{ name: 'skill:code-review', description: 'Review changes' }]
     ctx.ui.custom = custom(view => {
       if (!existsSync(input)) editor = view
       else {
@@ -107,6 +108,7 @@ test('review five selections in three Neovim windows and submit one edited chat'
     await comment('WP2', 'Third')
     await comment('General', 'Fourth')
     const submission = perform(ctx, run, 'chat')
+    await t.waitFor(() => assert.ok(editor))
     editor.render(140)
     editor.handleInput!('!')
     const keep = run.draft.text

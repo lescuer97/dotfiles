@@ -364,8 +364,9 @@ export async function conversationPane(ctx: Context, directory: string, action: 
     saved.set(key, draft)
     drafts.set(ctx, saved)
   }
+  const skills = mode === 'chat' ? await ctx.ui.chatSkills?.() : undefined
   for (;;) {
-    const input = editChat(ctx, draft, history(directory), sidebars.get(ctx), title)
+    const input = editChat(ctx, draft, history(directory), sidebars.get(ctx), title, skills)
     const text = await (ctx.ui.waitForChat ? ctx.ui.waitForChat(input) : input)
     if (!text?.trim()) return
     try {

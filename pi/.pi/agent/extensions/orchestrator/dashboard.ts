@@ -5,9 +5,9 @@ import type { ChatDraft } from './broker.ts'
 import { inline } from './inline.ts'
 
 export type Sidebar = { rows: Row[]; prefs: { selected?: string; width?: number; top?: number; folded?: string[] } }
-export function editChat(ctx: Context, draft: ChatDraft, messages: string[], sidebar?: Sidebar, title = 'Chat with orchestrator') {
+export function editChat(ctx: Context, draft: ChatDraft, messages: string[], sidebar?: Sidebar, title = 'Chat with orchestrator', skills?: import('@earendil-works/pi-tui').SlashCommand[]) {
   return ctx.ui.custom<string | undefined>((tui, _theme, _keys, done) => {
-    const pane = inline(tui, title, draft.text, true, done, draft, messages)
+    const pane = inline(tui, title, draft.text, true, done, draft, messages, skills)
     return board(tui, sidebar?.rows ?? [{ id: 'chat', label: title, details: [] }],
       sidebar?.prefs.selected ?? 'chat', choice => { if (sidebar) sidebar.prefs.selected = choice.id }, { ...sidebar?.prefs }, pane)
   }, {})

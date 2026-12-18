@@ -76,3 +76,29 @@ test('plan chat keeps the sidebar and transcript beside a working composer', asy
   })
   assert.equal(sent, 'x')
 })
+
+test('plan chat completes Pi skills, dismisses the picker first and recalls operator turns', async () => {
+  const { setTimeout: delay } = await import('node:timers/promises')
+  const tui = { terminal: { rows: 24 }, requestRender() {} } as unknown as TUI
+  const replies: (string | undefined)[] = []
+  const draft = { text: '', onAppend: () => () => {} }
+  const open = () => inline(tui, 'Chat', '', true, value => replies.push(value), draft,
+    ['You · Last question', 'Orchestrator · **Review** the plan.'], [{ name: 'skill:code-review', description: 'Find defects' }])
+  const view = open()
+  assert.doesNotMatch(view.render(80).join(''), /\*\*Review/)
+  view.handleInput!('/')
+  await delay(50)
+  assert.match(view.render(80).join(''), /skill:code-review/)
+  view.handleInput!('\x1b')
+  assert.deepEqual(replies, [])
+  for (const char of 'review') view.handleInput!(char)
+  await delay(50)
+  view.handleInput!('\t')
+  assert.equal(draft.text, '/skill:code-review ')
+  view.handleInput!('x')
+  view.handleInput!('\r')
+  assert.deepEqual(replies, ['/skill:code-review x'])
+  const next = open()
+  next.handleInput!('\x1b[A')
+  assert.equal(draft.text, 'Last question')
+})
