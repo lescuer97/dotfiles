@@ -1,8 +1,10 @@
+import { createBroker } from './broker.ts'
+import { gateway } from './gateway.ts'
 import { listenSocket } from './socket.ts'
 import { randomUUID } from 'node:crypto'
 import { active, bindPlan, integrationBase, reviewPlan, type Source } from './binding.ts'
 import { clean, type Host, type Context } from './host.ts'
-import { ensureIntegration } from './integration.ts'
+import { ensureIntegration, integration } from './integration.ts'
 import { setup } from './environment.ts'
 import type { Pool } from './pool.ts'
 import { executionController } from './scheduler.ts'
@@ -74,17 +76,31 @@ export async function open(
       .catch((error) => notify(String(error), 'error'))
   }
   const orchestratorId = randomUUID()
-  const socket = await listenSocket(undefined, error => notify(clean(String(error)), 'error'))
+  const { broker, draft } = createBroker(orchestratorId, async packageId => {
+    const state = await controller.inspect()
+    if (packageId === undefined) {
+      const main = integration(directory, plan, integrationBase(plan, state.milestones))
+      if (!main) throw Error('Missing integration checkout')
+      return main.cwd
+    }
+    const tree = state.workspaces.find(w => w.packageId === packageId)
+    if (!tree || !plan.packages.some(p => p.id === packageId)) throw Error('Unknown package checkout')
+    checkWorkspace(plan.cwd, tree)
+    return tree.cwd
+  })
+  let socket: Awaited<ReturnType<typeof listenSocket>> | undefined
   const off: Array<() => void> = []
   async function detach() {
     stop.abort()
     try {
       for (const unsubscribe of off) unsubscribe()
     } finally {
-      await socket.close()
+      await Promise.all([socket?.close(), broker.stop()])
     }
   }
   try {
+    await broker.start()
+    socket = await listenSocket(gateway(broker), error => notify(clean(String(error)), 'error'))
     off.push(pi.events.on('subagent:async-complete', e => receive(e, true)))
     off.push(pi.events.on('subagent:process-terminal', e => receive(e, false)))
   } catch (error) {
@@ -136,6 +152,8 @@ export async function open(
   }
   return {
     orchestratorId,
+    broker,
+    draft,
     socketPath: socket.path,
     close: () => closing ??= shutdown(),
     command,

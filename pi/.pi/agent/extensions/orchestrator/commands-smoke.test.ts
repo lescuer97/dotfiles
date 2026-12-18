@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict'
+import { existsSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { reviewPlan } from './binding.ts'
+import type { Context } from './host.ts'
+import { ensureIntegration } from './integration.ts'
+import { Pool } from './pool.ts'
+import { open } from './run.ts'
+import { socketRequest, testCheckout } from './test-fixture.ts'
+
+test('socket commands append general and package corrections only to the draft', async t => {
+  const { temp, cwd } = testCheckout(t)
+  const directory = join(temp, 'state')
+  const source = { cwd, path: 'plan.md' }
+  writeFileSync(join(cwd, source.path), '# Demo\n## WP2 — Search\n- [ ] T1 — Find records\n  - Done when: A record appears\n')
+  const pi = { events: { on: () => () => {}, emit: () => assert.fail('Unexpected agent request') } }
+  const run = await open(pi, { cwd } as Context, source, directory, new Pool(), reviewPlan(source).fingerprint, () => {})
+  try {
+    const main = ensureIntegration(directory, source)
+    const wp = await run.controller.provision('WP2', run.plan.head)
+    writeFileSync(join(main, 'plan.lua'), 'one\n')
+    writeFileSync(join(wp.cwd, 'search.lua'), 'two\n')
+
+    const send = (params: object) => socketRequest(run.socketPath, JSON.stringify({ orchestratorId: run.orchestratorId, ...params }) + '\n')
+    const ping = await send({ action: 'orchestrator.ping' })
+    assert.deepEqual(ping, { online: true })
+    t.diagnostic('ping ' + JSON.stringify(ping))
+    const correction = (name: string, text: string, comment: string) => ({
+      action: 'orchestrator.comment', file: { name, path: name },
+      selection: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 4, text }, comment,
+    })
+    const general = correction('plan.lua', 'one', 'Explain this')
+    const targeted = { ...correction('search.lua', 'two', 'Check this'), packageId: 'WP2' }
+    for (const [label, params] of Object.entries({ General: general, WP2: targeted })) {
+      const reply = await send(params)
+      assert.deepEqual(reply, { accepted: true })
+      t.diagnostic(label + ' ' + JSON.stringify(reply))
+    }
+    const draft = run.draft.text
+    assert.deepEqual(draft.match(/^## .+$/gm), ['## General', '## WP2'])
+    assert.match(draft, /plan\.lua.*> one.*Explain this.*## WP2.*search\.lua.*> two.*Check this/s)
+    for (const invalid of [
+      { ...general, packageId: 'WP99' },
+      { ...general, packageId: 'WP2' },
+      { ...targeted, action: 'orchestrator.submit' },
+    ]) {
+      assert.match((await send(invalid)).error, /\S/)
+      assert.equal(run.draft.text, draft)
+    }
+    assert.equal(existsSync(join(directory, 'conversation.jsonl')), false)
+    t.diagnostic('Two ordered draft blocks, no transcript')
+  } finally {
+    await run.close()
+  }
+})

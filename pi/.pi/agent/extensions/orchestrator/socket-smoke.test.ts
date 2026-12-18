@@ -1,3 +1,4 @@
+import { ServiceBroker } from 'moleculer'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { existsSync, writeFileSync } from 'node:fs'
@@ -32,11 +33,16 @@ test('two attached plans accept independent local connections and clean up', asy
     return run
   }
   const listen = t.mock.method(Server.prototype, 'listen')
+  const signals = () => ['SIGINT', 'SIGTERM', 'beforeExit', 'exit'].map(name => process.listenerCount(name))
+  const baseline = signals()
   const a = await attach('A')
   let b: Awaited<ReturnType<typeof open>> | undefined
   try {
     b = await attach('B')
+    assert.deepEqual(signals(), baseline)
     assert.notEqual(a.orchestratorId, b.orchestratorId)
+    assert.deepEqual(await a.broker.call('orchestrator.ping', { orchestratorId: a.orchestratorId }), { online: true })
+    await assert.rejects(a.broker.call('orchestrator.ping', { orchestratorId: b.orchestratorId }))
     assert.notEqual(a.socketPath, b.socketPath)
     let subscribed = false
     pi.events.on = () => {
@@ -44,7 +50,10 @@ test('two attached plans accept independent local connections and clean up', asy
       subscribed = true
       return () => { subscribed = false }
     }
+    const stopped = t.mock.method(ServiceBroker.prototype, 'stop')
     await assert.rejects(attach('failed'), /subscription failed/)
+    assert.equal(stopped.mock.callCount(), 1)
+    stopped.mock.restore()
     assert.equal(subscribed, false)
     const failedPath = String(listen.mock.calls.at(-1)!.arguments[0])
     assert.equal(existsSync(failedPath), false)
@@ -52,6 +61,8 @@ test('two attached plans accept independent local connections and clean up', asy
     await probe(b.socketPath)
     t.diagnostic('A and B connected')
     await Promise.all([a.close(), a.close()])
+    assert.equal(a.broker.started, false)
+    assert.deepEqual(await b.broker.call('orchestrator.ping', { orchestratorId: b.orchestratorId }), { online: true })
     assert.equal(existsSync(a.socketPath), false)
     await assert.rejects(probe(a.socketPath), { code: 'ENOENT' })
     await probe(b.socketPath)
