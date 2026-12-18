@@ -7,6 +7,8 @@ import { history, ask, steer } from './chat.ts'
 import { createPlan } from './create.ts'
 import type { ParentBus } from './rpc.ts'
 
+const delivered = { state: 'delivered', deliveryStatus: 'delivered', targets: [{ index: 0, state: 'delivered' }] }
+
 test('plan-scoped steering receipts and tool-free chat and draft', async t => {
   const dir = temporaryDirectory(t)
   const prev = process.env.PATH
@@ -19,7 +21,7 @@ test('plan-scoped steering receipts and tool-free chat and draft', async t => {
       const { method, requestId, params } = value as any
       assert.equal(method, 'steer')
       assert.deepEqual(params, { id: 'run', mode: 'steer', message: 'Keep columns' })
-      listener({ version: 1, success: true, requestId, data: { details: { steering: { sourceRunId: 'run', state } } } })
+      listener({ version: 1, success: true, requestId, data: { details: { steering: { ...delivered, sourceRunId: 'run', state } } } })
     },
   }
   await steer(bus, dir, 'run', 'Keep columns')
@@ -72,7 +74,7 @@ test('chat signals target current running specialists only, with confirmation an
       assert.equal(method, 'steer')
       sent.push(params.id)
       reply({ version: 1, requestId, success: true, data: { details: {
-        steering: { sourceRunId: params.id, state: 'delivered' },
+        steering: { ...delivered, sourceRunId: params.id },
       } } })
     },
   }
@@ -112,7 +114,7 @@ test('Pi scheduled and pending signals are queued, failed targets remain unconfi
     emit(_, payload) {
       const { requestId } = payload as any
       const steering = { sourceRunId: 'live', state: target === 'scheduled' ? target : 'pending',
-        deliveryStatus: 'queued', targets: [{ state: target }] }
+        deliveryStatus: 'queued', targets: [{ index: 0, state: target }] }
       reply({ version: 1, requestId, success: true, data: { details: { steering } } })
     },
   }
@@ -121,4 +123,25 @@ test('Pi scheduled and pending signals are queued, failed targets remain unconfi
   assert.equal(await steer(bus, cwd, 'live', 'Check'), 'queued')
   target = 'failed'
   await assert.rejects(steer(bus, cwd, 'live', 'Check'), /unconfirmed/)
+})
+
+test('malformed or contradictory steering receipts never report delivery', async t => {
+  const cwd = temporaryDirectory(t)
+  for (const patch of [
+    { sourceRunId: 'other' }, { replacementRunId: 'other' }, { deliveryStatus: 'queued' },
+    { state: ['pending'], deliveryStatus: 'queued' }, { targets: null }, { targets: [] },
+    { targets: [{ state: 'failed' }] }, { targets: [{ state: 'delivered', replacementRunId: 'other' }] },
+  ]) {
+    let reply!: (v: unknown) => void
+    const bus: ParentBus = {
+      on(_, cb) { reply = cb; return () => {} },
+      emit(_, payload) {
+        const { requestId } = payload as { requestId: string }
+        const steering = { ...delivered, sourceRunId: 'live', ...patch }
+        reply({ version: 1, method: 'steer', requestId, success: true, data: { details: { steering } } })
+      },
+    }
+    await assert.rejects(steer(bus, cwd, 'live', 'Check'), /unconfirmed/)
+  }
+  assert.doesNotMatch(history(cwd).join(' '), /delivered|queued/)
 })

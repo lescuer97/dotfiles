@@ -125,13 +125,15 @@ export async function steer(bus: ParentBus, directory: string, runId: string, me
     const reply = await call(bus, id, 'steer', { id: runId, message, mode: 'steer' })
     const receipt = object(reply.steering)
     // A long-running tool can outlast Pi's acknowledgement window.
-    const queued = ['pending', 'scheduled'].includes(String(receipt.state)) && Array.isArray(receipt.targets) &&
-      receipt.targets.length > 0 && receipt.targets.every(t => {
-        const state = object(t).state
-        return state === 'queued' || state === 'delivered' ||
-          (receipt.deliveryStatus === 'queued' && (state === 'pending' || state === 'scheduled'))
-      })
-    if (receipt.sourceRunId !== runId || receipt.replacementRunId || (receipt.state !== 'delivered' && !queued)) {
+    const queued = (receipt.state === 'pending' || receipt.state === 'scheduled') && receipt.deliveryStatus === 'queued'
+    const delivered = receipt.state === 'delivered' && receipt.deliveryStatus === 'delivered'
+    const confirmed = Array.isArray(receipt.targets) && receipt.targets.length > 0 && receipt.targets.every(value => {
+      const target = object(value)
+      if (target.replacementRunId !== undefined || target.failureKind !== undefined) return false
+      return target.state === 'delivered' || (queued &&
+        (target.state === 'queued' || target.state === 'pending' || target.state === 'scheduled'))
+    })
+    if (receipt.sourceRunId !== runId || receipt.replacementRunId !== undefined || !(queued || delivered) || !confirmed) {
       throw new Unconfirmed('Guidance unconfirmed. Inspect the agent before retrying.')
     }
     state = queued ? 'queued' : 'delivered'
