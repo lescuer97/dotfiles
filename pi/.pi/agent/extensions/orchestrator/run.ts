@@ -1,5 +1,9 @@
 import { editPlan } from './edit.ts'
 import { openNeovim } from './tmux.ts'
+import { messageRun } from './panel.ts'
+import { inspectAgent } from './inspector.ts'
+import { record, steer } from './chat.ts'
+import { stopAgents } from './cancel.ts'
 import { mergedPackages } from './pull-requests.ts'
 import { createBroker, services } from './broker.ts'
 import { gateway } from './gateway.ts'
@@ -86,7 +90,7 @@ export async function open(
   function receive(value: unknown, completion: boolean) {
     const { runId } = object(value)
     if (typeof runId !== 'string' || stop.signal.aborted) return
-    void controller.native(runId, completion ? value : undefined)
+    void worker.native(runId, completion ? value : undefined)
       .then(updated => { if (updated) changed() })
       .catch((error) => notify(String(error), 'error'))
   }
@@ -113,6 +117,23 @@ export async function open(
     install: (cwd: string, role: 'worker' | 'orchestrator', verifyOnly = false) =>
       setup(plan.cwd, cwd, role, confirm, verifyOnly),
   })
+  const worker = register('worker', {
+    native: controller.native,
+    retry: controller.retry,
+    async stop(id: string) {
+      await controller.stopRunner(id)
+      record(directory, 'Guidance ' + id, 'Operator stopped specialist. Runner exit verified.')
+    },
+    stopAll: stopAgents.bind(null, bus),
+    activity: inspectAgent.bind(null, bus),
+    async steer(id: string, text: string) {
+      const state = await execution.inspect()
+      if (!state.attempts.some(a => a.runId === id && a.state === 'running'))
+        throw Error('Specialist is no longer running')
+      return 'Guidance ' + await steer(bus, directory, id, text)
+    },
+  })
+  const blocker = register('blocker', { resolve: controller.steerBlocked })
   const review = register('review', {
     proposal: controller.proposal, step: controller.reviewStep, scope: controller.reviewScope,
     correct: controller.correct, repaired: controller.repaired,
@@ -155,6 +176,10 @@ export async function open(
       plan = next
       fingerprint = next.fingerprint
     },
+  })
+  const chat = register('chat', {
+    send: (text: string, id?: string, observer = false): Promise<string> =>
+      messageRun({ directory, plan, execution, worker, blocker }, text, id, observer ? undefined : ctx),
   })
   const editor = register('editor', {
     async open(id?: string) {
@@ -219,7 +244,7 @@ export async function open(
   }
   return {
     orchestratorId,
-    execution, workspace, review, editor, controller, bus,
+    execution, workspace, worker, review, blocker, chat, editor,
     broker,
     draft,
     socketPath: socket.path,

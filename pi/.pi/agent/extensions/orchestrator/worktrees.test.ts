@@ -196,7 +196,7 @@ async function blockedWorker(t: TestContext) {
   const tree = await open('WP1')
   const trial = trialBus()
   const controller = executionController(trial.bus, directory, source)
-  const run = { controller, plan: reviewPlan(source), directory } as Run
+  const run = { execution: controller, blocker: { resolve: controller.steerBlocked }, plan: reviewPlan(source), directory } as unknown as Run
   const denied = { terminal: 'observed' as const, success: false, summary: 'touch from-report', category: 'permission' as const, need: 'network' as const }
   const [worker] = await controller.start()
   assert.deepEqual(await controller.completed({ ...denied, runId: worker }), [])
@@ -213,7 +213,7 @@ test('permission blockers require one operator action in the exact checkout and 
   const ask = (id: string, reply: object, action = 'back') => {
     writeFileSync(join(directory, 'pi'), '#!/bin/sh\ncat > /dev/null\npwd > chat-location\necho \'' + JSON.stringify(reply) + '\'\n', { mode: 0o700 })
     const ctx = { isProjectTrusted: () => true, ui: { custom: async () => ({ action }) } } as unknown as Context
-    return messageRun(run, 'chat ' + id, 'Help', ctx)
+    return messageRun(run, 'Help', id, ctx)
   }
   assert.equal(await ask(request, {answer: 'Missing cache'}), 'Missing cache')
   assert.equal(trial.calls.length, 1)
@@ -257,7 +257,7 @@ test('permission blockers require one operator action in the exact checkout and 
 test('operator-authorized dependency acquisition verifies artifacts before retrying only the blocked role', async t => {
   const { tree, trial, run, controller, denied, request } = await blockedWorker(t)
   const ctx = { isProjectTrusted: () => true } as Context
-  const ask = () => messageRun(run, 'chat ' + request, 'Install the dependencies that are needed by the failed worker in the WP1', ctx)
+  const ask = () => messageRun(run, 'Install the dependencies that are needed by the failed worker in the WP1', request, ctx)
   await controller.pause()
   assert.match(await ask(), /Queued dependency resolver/)
   await assert.rejects(ask(), /blocker changed/)
@@ -283,7 +283,7 @@ test('operator-authorized dependency acquisition verifies artifacts before retry
   assert.match(trial.calls.at(-1)!.task, /Verified lock and fixtures/)
   const [debug] = await controller.completed({ terminal: 'observed', success: true, summary: 'ready', runId: trial.calls.at(-1)!.runId })
   await controller.completed({ ...denied, runId: debug })
-  await messageRun(run, 'chat', 'I want you to install the needed dependencies so the worker can continue', ctx)
+  await messageRun(run, 'I want you to install the needed dependencies so the worker can continue', undefined, ctx)
   await complete()
   assert.equal(trial.calls.at(-1)!.agent, 'debug')
 })

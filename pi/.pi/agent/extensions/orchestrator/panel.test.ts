@@ -316,7 +316,7 @@ test('blocker and specialist prompts never consume general chat, and blank chat 
   const { perform } = await import('./panel.ts')
   const draft = { text: 'General note', onAppend: () => () => {} }
   let inspections = 0
-  const run = { draft, directory: temporaryDirectory(t), controller: { inspect() {
+  const run = { draft, directory: temporaryDirectory(t), worker: { activity: async () => [] }, execution: { inspect() {
     inspections++
     return { attempts: [{ runId: 'worker', state: 'running', agent: 'worker' }] }
   } } } as unknown as import('./panel.ts').Run

@@ -76,8 +76,10 @@ test('chat signals target current running specialists only, with confirmation an
       } } })
     },
   }
-  const run = { directory: cwd, plan: { cwd, packages: [] }, bus, controller: {
-    stopRunner: async (id: string) => { sent.push('stop ' + id) },
+  const run = { directory: cwd, plan: { cwd, packages: [] }, worker: {
+    steer: async (id: string, text: string) => 'Guidance ' + await steer(bus, cwd, id, text),
+    stop: async (id: string) => { sent.push('stop ' + id) },
+  }, execution: {
     inspect: async () => ({ attempts: ids.map(runId => ({ runId, state: 'running', agent: 'worker' })) }),
   }} as unknown as import('./panel.ts').Run
   let approved = false
@@ -85,7 +87,7 @@ test('chat signals target current running specialists only, with confirmation an
   const send = (targets: string[], stop = false) => {
     const result = { answer: 'Check inputs', signals: targets.map(runId => ({ runId, stop, message: 'Inspect lockfile' })) }
     writeFileSync(join(cwd, 'pi'), "#!/bin/sh\ncat >/dev/null\necho '" + JSON.stringify(result) + "'\n", { mode: 0o700 })
-    return messageRun(run, 'chat', stop ? 'Stop the stuck worker' : 'Guide them', ctx)
+    return messageRun(run, stop ? 'Stop the stuck worker' : 'Guide them', undefined, ctx)
   }
   await send(ids)
   approved = true

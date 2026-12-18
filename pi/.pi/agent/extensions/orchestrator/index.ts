@@ -21,7 +21,7 @@ import { editDraft, editPlan } from './edit.ts'
 import { configure, slotLimit } from './environment.ts'
 import { clean, type Context, type Host } from './host.ts'
 import { ask } from './chat.ts'
-import { conversationPane, messageRun, perform, show, type Preferences, type Run } from './panel.ts'
+import { conversationPane, perform, show, type Preferences, type Run } from './panel.ts'
 import { Pool } from './pool.ts'
 import { projectAt } from './project.ts'
 import { object } from './rpc.ts'
@@ -154,7 +154,8 @@ function coordinator(pi: Host, host: Context) {
         await run.execution.pause()
         return 'Paused'
       }
-      if ((action === 'chat' || action.startsWith('steer ')) && text) return await messageRun(run, action, text)
+      if (action === 'chat' && text) return await run.chat.send(text, undefined, true)
+      if (action.startsWith('steer ') && text) return await run.worker.steer(action.slice(6), text)
       throw Error('Use the coordinator window for this action')
     } finally {
       observerDone = undefined

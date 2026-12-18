@@ -26,7 +26,8 @@ export async function retire(directory: string, source: Source, bus: ParentBus, 
     if (run) await run.execution.pause()
     else await pause(directory)
     state = await (run ? run.execution.inspect() : inspectExecution(directory))
-    await stopAgents(run?.bus ?? bus, state)
+    if (run) await run.worker.stopAll(state)
+    else await stopAgents(bus, state)
     check()
   }
   await run?.close()

@@ -6,11 +6,10 @@ import { join } from 'node:path'
 import { board, type Row } from './board.ts'
 import { attention } from './attention.ts'
 import { misplaced } from './repair.ts'
-import { inspectAgent } from './inspector.ts'
 import { integration } from './integration.ts'
 import { checkWorkspace } from './worktrees.ts'
 import { planRows } from './view.ts'
-import { history, ask, steer, record } from './chat.ts'
+import { history, ask, record } from './chat.ts'
 import { clean, type Context } from './host.ts'
 import { active, permissionBlock, canSkip } from './binding.ts'
 import type { open } from './run.ts'
@@ -142,14 +141,9 @@ export function rowsFor({ plan, directory, started, state }: RunPreview) {
   return rows
 }
 
-export async function messageRun(run: Run, action: string, message: string, ctx?: Context) {
-  const state = await run.controller.inspect()
-  const [mode, id] = action.split(' ')
-  if (mode === 'steer') {
-    if (!state.attempts.some((a) => a.runId === id && a.state === 'running'))
-      throw Error('Specialist is no longer running')
-    return 'Guidance ' + await steer(run.bus, run.directory, id, message)
-  }
+export async function messageRun(run: Pick<Run, 'execution' | 'worker' | 'blocker' | 'directory' | 'plan'>,
+  message: string, id?: string, ctx?: Context): Promise<string> {
+  const state = await run.execution.inspect()
   const acquire = !!ctx && requestsDependencies(message)
   const packages: string[] = message.toUpperCase().match(/\bWP[1-9]\d*\b/g) ?? []
   const candidates = state.attempts.filter(a => permissionBlock(a) && (!packages.length || packages.includes(a.packageId)))
@@ -204,7 +198,7 @@ export async function messageRun(run: Run, action: string, message: string, ctx?
           if (chosen !== 'run') return 'No command run. The task remains blocked.'
         }
         if (!ctx.isProjectTrusted()) throw Error('A trusted project is required.')
-        const paused = await run.controller.steerBlocked(target.requestId, decision, retainException)
+        const paused = await run.blocker.resolve(target.requestId, decision, retainException)
         if ('dependencies' in decision) {
           const status = paused ? 'Queued dependency resolver. Choose Resume.' : 'Dependency resolver requested.'
           return status + ' ' + target.packageId + ' · ' + target.task + ' · ' + tree.cwd +
@@ -227,8 +221,8 @@ export async function messageRun(run: Run, action: string, message: string, ctx?
       const receipts: string[] = []
       for (const { runId, message, stop } of signals) {
         if (!ctx.isProjectTrusted()) throw Error('Project trust changed')
-        const result = await (stop ? run.controller.stopRunner(runId).then(() => 'Runner exit verified')
-          : messageRun(run, 'steer ' + runId, message)).catch(e => String(e))
+        const result = await (stop ? run.worker.stop(runId).then(() => 'Runner exit verified')
+          : run.worker.steer(runId, message)).catch(e => String(e))
         receipts.push(runId + ' · ' + result)
       }
       return receipts.join('\n')
@@ -399,13 +393,13 @@ export async function perform(ctx: Context, run: Run, action: string): Promise<v
   }
   if (mode === 'resolve') return resolveBlock(ctx, run, id)
   if (mode === 'retry' || mode === 'reverify') {
-    return run.controller.retry(id, mode === 'reverify')
+    return run.worker.retry(id, mode === 'reverify')
   }
   if (mode === 'activity' || mode === 'steer') {
     for (;;) {
-      const attempt = (await run.controller.inspect()).attempts.find((a) => a.runId === id)
+      const attempt = (await run.execution.inspect()).attempts.find((a) => a.runId === id)
       if (!attempt) throw Error('This attempt is no longer current')
-      const details = await inspectAgent(run.bus, id).catch((e) => [String(e), attempt.evidence ?? ''])
+      const details = await run.worker.activity(id).catch((e) => [String(e), attempt.evidence ?? ''])
       const rows: Row[] = [
         { id: 'activity', label: attempt.agent + ' · ' + attempt.state, details },
         { id: 'refresh', action: 'refresh', label: 'Refresh activity', details },
@@ -419,8 +413,7 @@ export async function perform(ctx: Context, run: Run, action: string): Promise<v
         if (!await ctx.ui.confirm('Stop this specialist and its tools?', clean([attempt.packageId, attempt.task, attempt.agent, id,
           'Partial edits remain. Inspect them before retrying.'].join('\n')))) continue
         if (!ctx.isProjectTrusted()) throw Error('Project trust changed')
-        await run.controller.stopRunner(id)
-        record(run.directory, 'Guidance ' + id, 'Operator stopped specialist. Runner exit verified.')
+        await run.worker.stop(id)
         return
       }
       if (selection === 'refresh') continue
@@ -429,7 +422,8 @@ export async function perform(ctx: Context, run: Run, action: string): Promise<v
     }
   }
   if (mode === 'chat' || mode === 'steer')
-    return conversationPane(ctx, run.directory, action, text => messageRun(run, action, text, ctx), run)
+    return conversationPane(ctx, run.directory, action,
+      text => mode === 'steer' ? run.worker.steer(id, text) : run.chat.send(text, id), run)
   if (mode === 'edit' || mode === 'reconcile' || mode === 'propose' || mode === 'followup')
     return run.execution.edit(mode, id)
   if (mode === 'start' || mode === 'resume' || mode === 'pause') return run.execution[mode]()

@@ -161,7 +161,9 @@ Package numbers never impose order. Pause, wait for specialists to finish and us
 
 On resume or integration the coordinator fast-forwards the existing checkout to the reviewed integration base if a prerequisite is missing. This includes other changes already approved on that base. Workers leave uncommitted changes, so there are no private commits to replay. Non-overlapping edits stay in place. Local commits or overlapping edits stop the update for manual inspection. Resolve the overlap in the package checkout and resume. Removing an existing prerequisite from a provisioned package is unsupported.
 
-The dashboard uses a private Moleculer service for sidebar snapshots, versions, observer requests and selected actions. The project mailbox connects observer windows. Each attached run has a separate editor broker with ping and comment access only. Specialist control travels over Pi subagent RPC. Rendering, input and durable transactions stay local.
+The dashboard uses a private Moleculer broker for sidebar queries, observer requests and project commands such as draft edits, approval, publishing and final delivery. The project mailbox connects observer windows to the coordinator. Each attached plan has its own broker for plan execution, workspaces, reviews, blockers, chat, workers and the editor. Nested choices and individual chat submissions use these same services. The coordinator checks project trust at dispatch. The editor socket accepts only `orchestrator.ping` and `orchestrator.comment`.
+
+Keep new commands in the project or plan services and call their typed clients from the UI. Pi subagent RPC carries specialist requests and notifications. The scheduler serializes durable writes across plans. Rendering, navigation and unsent drafts stay local.
 
 ## Resolving blockers
 

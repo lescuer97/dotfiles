@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createBroker } from './broker.ts'
-import { perform, type Run } from './panel.ts'
+import { perform, messageRun, type Run } from './panel.ts'
 import { temporaryDirectory } from './test-fixture.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -77,7 +77,7 @@ for (const fail of [false, true]) test('general chat keeps later arrivals on ' +
   let resume!: () => void
   const pending = new Promise<void>(resolve => { resume = resolve })
   let calls = 0
-  const run = { draft, directory: cwd, plan: { cwd, packages: [] }, controller: {
+  const run = { draft, chat: { send: (text: string) => messageRun(run, text) }, directory: cwd, plan: { cwd, packages: [] }, execution: {
     async inspect() { calls++; await pending; return { attempts: [] } },
   }} as unknown as Run
   const result = open(async () => { await perform(ctx, run, 'chat'); return true })

@@ -24,11 +24,12 @@ test('socket commands append general and package corrections only to the draft',
     const trace = t.mock.method(run.broker, 'call')
     const main = await run.workspace.integration()
     const wp = await run.workspace.provision('WP2', run.plan.head)
+    await assert.rejects(run.worker.steer('missing', 'check'), /no longer running/)
     await perform(ctx, run, 'pause')
     assert.equal((await run.execution.inspect()).paused, true)
     // Nested calls can return before the outer mock records its invocation.
     assert.deepEqual(trace.mock.calls.map(c => c.arguments[0]).sort(), [
-      'plan.inspect', 'plan.pause', 'workspace.integration', 'workspace.provision',
+      'plan.inspect', 'plan.inspect', 'plan.pause', 'worker.steer', 'workspace.integration', 'workspace.provision',
     ])
     trace.mock.restore()
     writeFileSync(join(main, 'plan.lua'), 'one\n')
@@ -58,6 +59,7 @@ test('socket commands append general and package corrections only to the draft',
       { ...targeted, action: 'orchestrator.submit' },
       { action: 'plan.pause', args: [] },
       { action: 'workspace.install', args: [wp.cwd, 'worker'] },
+      { action: 'worker.stop', args: ['foreign'] },
     ]) {
       assert.match((await send(invalid)).error, /\S/)
       assert.equal(run.draft.text, draft)
