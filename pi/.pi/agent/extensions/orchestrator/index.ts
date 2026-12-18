@@ -112,7 +112,7 @@ function coordinator(pi: Host, host: Context) {
       const run = runs.get(key)
       const source = run?.source ?? draftAt(key)
       if (!source) throw Error('Plan unavailable')
-      const delivery = run ? { packages: (await run.controller.inspect()).milestones } : accepted(key)
+      const delivery = run ? { packages: (await run.execution.inspect()).milestones } : accepted(key)
       if (!delivery || (!run && !existsSync(join(key, 'archived.json')))) throw Error('Delivery unavailable')
       const title = readFileSync(source.path, 'utf8').split('\n')[0].replace(/^# +/, '') || basename(source.path)
       const displayed = access.get(source.cwd)
@@ -125,7 +125,7 @@ function coordinator(pi: Host, host: Context) {
     async finish(key: string, mode: 'accept' | 'reject') {
       const current = runs.get(key)
       if (!current) throw Error('Plan unavailable')
-      const outcome = await finishLocal(current.source, key, await current.controller.inspect(), ctx.ui, mode)
+      const outcome = await finishLocal(current.source, key, await current.execution.inspect(), ctx.ui, mode)
       if (outcome) {
         renameSync(join(key, 'source.json'), join(key, 'archived.json'))
         await current.close()
@@ -151,7 +151,7 @@ function coordinator(pi: Host, host: Context) {
       if (!run && action === 'chat' && text) return await commands.askDraft(path, text)
       if (!run) throw Error('Plan unavailable')
       if (action === 'pause') {
-        await run.controller.pause()
+        await run.execution.pause()
         return 'Paused'
       }
       if ((action === 'chat' || action.startsWith('steer ')) && text) return await messageRun(run, action, text)
@@ -224,7 +224,7 @@ function coordinator(pi: Host, host: Context) {
     }
     prefs.selected = key + ':README'
     prefs.folded = prefs.folded?.filter((id) => id !== 'section:running')
-    await run.command('start')
+    await run.execution.start()
   }
 
   const access = new Map<string, GitHubAccess>()
@@ -405,8 +405,8 @@ function coordinator(pi: Host, host: Context) {
       if (!current) throw Error('Plan unavailable')
       if (/^(start|resume|review|milestone)/.test(action)) dispatchAllowed()
       if (action === 'delivery') {
-        const { plan, source, controller } = current
-        const state = await controller.inspect()
+        const { plan, source, execution } = current
+        const state = await execution.inspect()
         const tip = state.milestones.at(-1)?.tip
         if (!tip || !plan.packages.every(p => state.milestones.some(m => m.packageId === p.id)))
           throw Error('Approve all packages first')

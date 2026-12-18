@@ -349,7 +349,7 @@ test('blocker and specialist prompts never consume general chat, and blank chat 
 test('resolving a permission blocker returns to the unsent plan draft', async t => {
   const { conversationPane } = await import('./panel.ts')
   const draft = { text: 'General note', onAppend: () => () => {} }
-  const run = { draft, directory: temporaryDirectory(t), controller: {
+  const run = { draft, directory: temporaryDirectory(t), execution: {
     inspect: async () => ({ attempts: [] }),
   } } as unknown as import('./panel.ts').Run
   const sent: string[] = []

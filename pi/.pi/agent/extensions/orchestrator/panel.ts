@@ -1,6 +1,6 @@
 import { editChat, type Sidebar } from './dashboard.ts'
 import { requestsDependencies } from './dependencies.ts'
-import { canOpenNeovim, openNeovim } from './tmux.ts'
+import { canOpenNeovim } from './tmux.ts'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { board, type Row } from './board.ts'
@@ -11,14 +11,13 @@ import { integration } from './integration.ts'
 import { checkWorkspace } from './worktrees.ts'
 import { planRows } from './view.ts'
 import { history, ask, steer, record } from './chat.ts'
-import { editPlan } from './edit.ts'
 import { clean, type Context } from './host.ts'
-import { active, permissionBlock, canSkip, bindPlan, reviewPlan } from './binding.ts'
+import { active, permissionBlock, canSkip } from './binding.ts'
 import type { open } from './run.ts'
 
 export type Run = Awaited<ReturnType<typeof open>>
 export type RunPreview = Pick<Run, 'plan' | 'started' | 'directory'> & {
-  state: Awaited<ReturnType<Run['controller']['inspect']>>
+  state: Awaited<ReturnType<Run['execution']['inspect']>>
 }
 export type Preferences = { width?: number; folded?: string[]; selected?: string; hidden?: boolean; nested?: boolean; top?: number }
 const sidebars = new WeakMap<Context, Sidebar>()
@@ -238,8 +237,8 @@ export async function messageRun(run: Run, action: string, message: string, ctx?
 }
 
 async function resolveBlock(ctx: Context, run: Run, id: string) {
-  const { controller, plan, source, directory } = run
-  const state = await controller.inspect()
+  const { execution, review, plan, source, directory } = run
+  const state = await execution.inspect()
   const finding = attention(directory, plan.path, plan, state).find((row) => row.action === 'resolve ' + id)
   if (!finding) throw Error('This finding is no longer current.')
   const round = state.reviews.findLast((r) => r.packageId === id)
@@ -331,25 +330,20 @@ async function resolveBlock(ctx: Context, run: Run, id: string) {
       reason = (await ctx.ui.input('Reason for skipping ' + label))?.trim()
       if (!reason) return
     }
-    await controller.reviewStep(requestId, reason)
+    await review.step(requestId, reason)
     ctx.ui.notify(label + (reason ? ' skipped.' : ' retry queued.') + ' Plan paused. Choose Resume to continue.')
     return
   }
   if (action === 'scope') {
-    await controller.reviewScope(id, 'Check whether the reported defect requires additional files within the existing objective.')
+    await review.scope(id, 'Check whether the reported defect requires additional files within the existing objective.')
   } else if (action === 'fix' && fix) {
-    await controller.pause()
-    const fresh = misplaced(source, plan.fingerprint, await controller.inspect(), id)
-    if (!fresh || fresh.evidence !== fix.evidence || fresh.description !== fix.description)
-      throw Error('Evidence changed. Inspect again.')
-    fix.apply()
-    await controller.repaired(id, fix.description + ' · ' + fix.evidence)
+    await review.fix(id, fix.description, fix.evidence)
   } else if (action === 'guide') {
     const text = await ctx.ui.editor('Correction for ' + id + ' · Existing scope only')
     if (!text?.trim()) return
-    await controller.correct(id, text)
+    await review.correct(id, text)
   } else if (action === 'repeat') {
-    await controller.repaired(id, 'Repeat independent checks on the current files. No further edits requested.')
+    await review.repaired(id, 'Repeat independent checks on the current files. No further edits requested.')
   } else return perform(ctx, run, action)
   ctx.ui.notify(id + ' queued. Choose Resume to run verification and reviews.')
 }
@@ -380,7 +374,7 @@ export async function conversationPane(ctx: Context, directory: string, action: 
       throw error
     }
     if (run && mode === 'chat' && id) {
-      const { attempts } = await run.controller.inspect()
+      const { attempts } = await run.execution.inspect()
       if (!attempts.some(a => a.requestId === id && permissionBlock(a) && !a.resolveInputs))
         return perform(ctx, run, 'chat')
     }
@@ -388,10 +382,10 @@ export async function conversationPane(ctx: Context, directory: string, action: 
 }
 
 export async function perform(ctx: Context, run: Run, action: string): Promise<void> {
-  const [mode, id] = action.split(' ')
-  if (mode === 'nvim') return openNeovim(await run.checkout(id), run, id)
+  const [mode, id, flag] = action.split(' ')
+  if (mode === 'nvim') return run.editor.open(id)
   if (mode === 'draft') {
-    const { draft, groups } = await run.controller.proposal(id)
+    const { draft, groups } = await run.review.proposal(id)
     await show(ctx, [
       ...groups.map(({ title, paths }, i) => ({
         id: 'commit-' + i,
@@ -436,12 +430,10 @@ export async function perform(ctx: Context, run: Run, action: string): Promise<v
   }
   if (mode === 'chat' || mode === 'steer')
     return conversationPane(ctx, run.directory, action, text => messageRun(run, action, text, ctx), run)
-  if (mode === 'edit' || mode === 'reconcile' || mode === 'propose' || mode === 'followup') {
-    await run.controller.pause()
-    await editPlan(run.directory, run.source, ctx.ui, mode, id)
-    await bindPlan(run.directory, run.source, reviewPlan(run.source).fingerprint)
-    run.reload()
-    return
-  }
-  await run.command(action)
+  if (mode === 'edit' || mode === 'reconcile' || mode === 'propose' || mode === 'followup')
+    return run.execution.edit(mode, id)
+  if (mode === 'start' || mode === 'resume' || mode === 'pause') return run.execution[mode]()
+  if (mode === 'milestone') return run.execution.integrate(id)
+  if (mode === 'review') return run.review.start(id, flag === 'docs')
+  throw Error('Unknown dashboard action')
 }

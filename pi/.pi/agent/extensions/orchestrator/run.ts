@@ -1,5 +1,7 @@
+import { editPlan } from './edit.ts'
+import { openNeovim } from './tmux.ts'
 import { mergedPackages } from './pull-requests.ts'
-import { createBroker } from './broker.ts'
+import { createBroker, services } from './broker.ts'
 import { gateway } from './gateway.ts'
 import { listenSocket } from './socket.ts'
 import { randomUUID } from 'node:crypto'
@@ -11,7 +13,7 @@ import type { Pool } from './pool.ts'
 import { executionController } from './scheduler.ts'
 import { call, object, type ParentBus } from './rpc.ts'
 import { checkWorkspace, PendingMerges } from './worktrees.ts'
-import { repair } from './repair.ts'
+import { misplaced, repair } from './repair.ts'
 import { reviewPaths } from './review.ts'
 
 export async function open(
@@ -25,14 +27,13 @@ export async function open(
 ) {
   let started = false
   let plan = reviewPlan(source)
-  await bindPlan(directory, source, fingerprint)
   const ready = new Set<string>()
   const confirm = (title: string, message: string) => ctx.ui.confirm(clean(title), clean(message))
   async function prepare(ids?: string[]) {
-    const state = await controller.inspect()
-    if (reviewPlan(source).fingerprint !== fingerprint) throw Error('Plan changed')
-    const main = ensureIntegration(directory, source)
-    await setup(plan.cwd, main, 'orchestrator', confirm)
+    const state = await execution.inspect()
+    checkPlan()
+    const main = await workspace.integration()
+    await workspace.install(main, 'orchestrator')
     const base = integrationBase(plan, state.milestones)
     const integrated = new Set(state.milestones.map(m => m.packageId))
     let merged: Set<string> | undefined
@@ -48,7 +49,7 @@ export async function open(
       stop.signal.throwIfAborted()
       let tree
       try {
-        tree = await controller.provision(pkg.id, base, merged)
+        tree = await workspace.provision(pkg.id, base, merged)
       } catch (error) {
         if (!(error instanceof PendingMerges)) throw error
         const existing = state.workspaces.find(w => w.packageId === pkg.id)
@@ -57,7 +58,7 @@ export async function open(
         continue
       }
       const occupied = state.attempts.some(a => a.packageId === pkg.id && active(a))
-      await setup(plan.cwd, tree.cwd, 'worker', confirm, occupied)
+      await workspace.install(tree.cwd, 'worker', occupied)
       ready.add(tree.cwd)
     }
   }
@@ -77,24 +78,21 @@ export async function open(
       stop.signal.throwIfAborted()
       return repair(source, fingerprint, state, id)
     },
-    cwd => setup(plan.cwd, cwd, 'worker', confirm),
+    cwd => workspace.install(cwd, 'worker'),
   )
-  // Reattaching only authorizes inspection, never a new wave of agents.
-  if ((await controller.inspect()).attempts.length) await controller.pause()
   const notify = (text: string, kind: 'info' | 'error' = 'info') => {
     if (!stop.signal.aborted) ctx.ui.notify(clean(text), kind)
   }
   function receive(value: unknown, completion: boolean) {
     const { runId } = object(value)
     if (typeof runId !== 'string' || stop.signal.aborted) return
-    void controller
-      .native(runId, completion ? value : undefined)
+    void controller.native(runId, completion ? value : undefined)
       .then(updated => { if (updated) changed() })
       .catch((error) => notify(String(error), 'error'))
   }
   const orchestratorId = randomUUID()
   async function checkout(packageId?: string) {
-    const state = await controller.inspect()
+    const state = await execution.inspect()
     if (packageId === undefined) {
       const main = integration(directory, plan, integrationBase(plan, state.milestones))
       if (!main) throw Error('Missing integration checkout')
@@ -105,8 +103,65 @@ export async function open(
     checkWorkspace(plan.cwd, tree)
     return tree.cwd
   }
-  const { broker, draft } = createBroker(orchestratorId, checkout)
+  const { broker, draft } = createBroker(orchestratorId, id => workspace.checkout(id))
   let socket: Awaited<ReturnType<typeof listenSocket>> | undefined
+  const register = services(broker, () => !stop.signal.aborted && ctx.isProjectTrusted())
+  const workspace = register('workspace', {
+    checkout,
+    integration: () => ensureIntegration(directory, source),
+    provision: controller.provision,
+    install: (cwd: string, role: 'worker' | 'orchestrator', verifyOnly = false) =>
+      setup(plan.cwd, cwd, role, confirm, verifyOnly),
+  })
+  const review = register('review', {
+    proposal: controller.proposal, step: controller.reviewStep, scope: controller.reviewScope,
+    correct: controller.correct, repaired: controller.repaired,
+    async start(id: string, docs: boolean) {
+      checkPlan()
+      const state = await dispatchState()
+      const tree = state.workspaces.find(w => w.packageId === id)
+      if (!tree) throw Error('Start the plan first')
+      if (!ready.has(tree.cwd)) await prepare([id])
+      if (!ready.has(tree.cwd)) throw Error('Waiting for prerequisite merges')
+      checkWorkspace(plan.cwd, tree)
+      await controller.review(id, reviewPaths(tree).all, docs)
+    },
+    async fix(id: string, description: string, evidence: string): Promise<void> {
+      await execution.pause()
+      const fresh = misplaced(source, plan.fingerprint, await execution.inspect(), id)
+      if (!fresh || fresh.evidence !== evidence || fresh.description !== description)
+        throw Error('Evidence changed. Inspect again.')
+      fresh.apply()
+      await review.repaired(id, description + ' · ' + evidence)
+    },
+  })
+  const execution = register('plan', {
+    async bind(): Promise<void> {
+      await bindPlan(directory, source, fingerprint)
+      // Reattaching never authorizes a new wave of agents.
+      if ((await execution.inspect()).attempts.length) await execution.pause()
+    },
+    inspect: controller.inspect,
+    pause: controller.pause,
+    start: () => launch('start'),
+    resume: () => launch('resume'),
+    integrate,
+    async edit(mode: Parameters<typeof editPlan>[3], id?: string): Promise<void> {
+      await execution.pause()
+      await editPlan(directory, source, ctx.ui, mode, id)
+      const next = reviewPlan(source)
+      await bindPlan(directory, source, next.fingerprint)
+      ready.clear()
+      plan = next
+      fingerprint = next.fingerprint
+    },
+  })
+  const editor = register('editor', {
+    async open(id?: string) {
+      if (!socket) throw Error('Editor socket unavailable')
+      await openNeovim(await workspace.checkout(id), { orchestratorId, socketPath: socket.path }, id)
+    },
+  })
   const off: Array<() => void> = []
   async function detach() {
     stop.abort()
@@ -118,79 +173,60 @@ export async function open(
   }
   try {
     await broker.start()
+    await execution.bind()
     socket = await listenSocket(gateway(broker), error => notify(clean(String(error)), 'error'))
     off.push(pi.events.on('subagent:async-complete', e => receive(e, true)))
     off.push(pi.events.on('subagent:process-terminal', e => receive(e, false)))
   } catch (error) {
+    pool.forget(directory)
     await detach()
     throw error
   }
   let closing: Promise<void> | undefined
   async function shutdown() {
     await detach()
-    await controller.inspect()
+    // Drain queued writes after the broker has stopped accepting requests.
+    await pool.enqueue(async () => {})
   }
-  async function command(args: string) {
-    if (args === 'pause') return controller.pause()
+  function checkPlan() {
     if (reviewPlan(source).fingerprint !== fingerprint) throw Error('Checkout or plan changed; reconcile first')
-    const [action, id, flag] = args.split(' ')
-    if (action === 'milestone') {
-      const proposal = await controller.proposal(id)
-      const tip = await controller.integrate(proposal)
-      notify(`Integrated ${id} at ${tip} on ${proposal.branch}.`)
-      if (!(await controller.inspect()).paused) {
-        await prepare(plan.packages.filter(p => p.blockers.includes(id)).map(p => p.id))
-        await controller.start()
-      }
-      return
+  }
+  async function integrate(id: string): Promise<void> {
+    checkPlan()
+    const proposal = await review.proposal(id)
+    const tip = await controller.integrate(proposal)
+    notify(`Integrated ${id} at ${tip} on ${proposal.branch}.`)
+    if (!(await execution.inspect()).paused) {
+      await prepare(plan.packages.filter(p => p.blockers.includes(id)).map(p => p.id))
+      await controller.start()
     }
-    if (action === 'start' || action === 'resume') await prepare()
-    else if (action !== 'review') throw Error('Unknown dashboard action')
+  }
+  async function dispatchState() {
     const ping = await call(bus, randomUUID(), 'ping', {})
     const caps = object(ping.capabilities)
     if (object(ping.session).sessionId !== ctx.sessionManager.getSessionId() ||
         caps.asyncSpawn !== true || object(caps.processTerminalProof).version !== 1)
       throw Error('Active pi-subagents session with runner proof required')
-    const state = await controller.inspect()
-    if (action === 'review') {
-      const tree = state.workspaces.find(w => w.packageId === id)
-      if (!tree) throw Error('Start the plan first')
-      if (!ready.has(tree.cwd)) await prepare([id])
-      if (!ready.has(tree.cwd)) throw Error('Waiting for prerequisite merges')
-      checkWorkspace(plan.cwd, tree)
-      await controller.review(id, reviewPaths(tree).all, flag === 'docs')
-      return
-    }
+    return execution.inspect()
+  }
+  async function launch(action: 'start' | 'resume'): Promise<void> {
+    await prepare()
+    const state = await dispatchState()
     if (!state.workspaces.length) throw Error('No eligible packages')
-    if (action === 'resume') await controller.resume()
-    else {
-      if (state.paused || state.attempts.length) throw Error('Existing run. Choose Resume.')
-      await controller.start()
-    }
+    if (action === 'start' && (state.paused || state.attempts.length)) throw Error('Existing run. Choose Resume.')
+    await controller[action]()
     started = true
   }
   return {
     orchestratorId,
-    checkout,
+    execution, workspace, review, editor, controller, bus,
     broker,
     draft,
     socketPath: socket.path,
     close: () => closing ??= shutdown(),
-    command,
-    controller,
-    bus,
     source,
     directory,
-    get started() {
-      return started
-    },
-    get plan() {
-      return plan
-    },
-    reload() {
-      ready.clear()
-      plan = reviewPlan(source)
-      fingerprint = plan.fingerprint
-    },
+    get started() { return started },
+    get plan() { return plan },
   }
 }

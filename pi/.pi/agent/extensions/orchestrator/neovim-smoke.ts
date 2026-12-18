@@ -6,9 +6,8 @@ import { test } from 'node:test'
 import type { Component, TUI } from '@earendil-works/pi-tui'
 import { reviewPlan } from './binding.ts'
 import type { Context } from './host.ts'
-import { ensureIntegration } from './integration.ts'
 import { Pool } from './pool.ts'
-import { open } from './run.ts'
+import type { Run } from './panel.ts'
 import { testCheckout } from './test-fixture.ts'
 
 // Explicit smoke only. Use a private tmux server, the repository config and a stub Pi.
@@ -30,12 +29,13 @@ test('review five selections in three Neovim windows and submit one edited chat'
   const input = join(temp, 'submitted')
   writeFileSync(join(temp, 'pi'), '#!/bin/sh\ncat >> "' + input + '"\necho answered', { mode: 0o700 })
   tmux('-f', '/dev/null', 'new-session', '-d', '-x', '220', '-y', '42', '-s', 'review', '/bin/sleep', '90')
-  const runs: Awaited<ReturnType<typeof open>>[] = []
+  const runs: Run[] = []
   try {
     process.env.TMUX = server + ',' + tmux('display-message', '-p', '#{pid}') + ',0'
+    const { open } = await import('./run.ts')
     const { perform, rowsFor } = await import('./panel.ts')
     const pool = new Pool()
-    const ctx = { cwd, ui: {} } as Context
+    const ctx = { cwd, ui: {}, isProjectTrusted: () => true } as Context
     for (const id of ['A', 'B']) {
       const source = { cwd, path: id + '.md' }
       writeFileSync(join(cwd, source.path), '# Review\n' + [1, 2].map(n =>
@@ -43,16 +43,16 @@ test('review five selections in three Neovim windows and submit one edited chat'
       const pi = { events: { on: () => () => {}, emit: () => assert.fail('Unexpected agent request') } }
       const run = await open(pi, ctx, source, join(temp, id), pool, reviewPlan(source).fingerprint, () => {})
       runs.push(run)
-      const main = ensureIntegration(run.directory, source)
+      const main = await run.workspace.integration()
       writeFileSync(join(main, 'note.txt'), 'General excerpt')
-      const wp = await run.controller.provision('WP1', run.plan.head)
+      const wp = await run.workspace.provision('WP1', run.plan.head)
       writeFileSync(join(wp.cwd, 'note.txt'), 'WP1 excerpt')
     }
     const [run, other] = runs
-    const wp2 = await run.controller.provision('WP2', run.plan.head)
+    const wp2 = await run.workspace.provision('WP2', run.plan.head)
     const file = join(wp2.cwd, 'two words.txt')
     writeFileSync(file, 'WP2 excerpt')
-    const rows = rowsFor({ ...run, state: await run.controller.inspect() })
+    const rows = rowsFor({ ...run, state: await run.execution.inspect() })
     for (const action of ['nvim', 'nvim WP1', 'nvim WP2']) assert.ok(rows.some(row => row.action === action), action)
     await assert.rejects(perform(ctx, run, 'nvim WP9'), /Unknown package/)
     const tui = { terminal: { rows: 140 }, requestRender() {} } as unknown as TUI
@@ -66,7 +66,7 @@ test('review five selections in three Neovim windows and submit one edited chat'
     const panes: Record<string, string> = {}
     for (const scope of ['General', 'WP1', 'WP2']) {
       const id = scope === 'General' ? undefined : scope
-      const cwd = await run.checkout(id)
+      const cwd = await run.workspace.checkout(id)
       await perform(ctx, run, id ? 'nvim ' + id : 'nvim')
       const [left, right] = tmux('list-panes', '-F', '#{pane_id}').split('\n')
       const pane = tmux('display-message', '-p', '#{pane_id}')

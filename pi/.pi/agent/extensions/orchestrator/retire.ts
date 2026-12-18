@@ -23,9 +23,9 @@ export async function retire(directory: string, source: Source, bus: ParentBus, 
   if (realpathSync(directory) !== directory) throw Error('Unexpected coordinator directory')
   let state: Awaited<ReturnType<typeof inspectExecution>> | undefined
   if (!existsSync(join(directory, 'archived.json')) && existsSync(join(directory, 'session.sqlite'))) {
-    if (run) await run.controller.pause()
+    if (run) await run.execution.pause()
     else await pause(directory)
-    state = await (run ? run.controller.inspect() : inspectExecution(directory))
+    state = await (run ? run.execution.inspect() : inspectExecution(directory))
     await stopAgents(run?.bus ?? bus, state)
     check()
   }

@@ -24,7 +24,7 @@ test('two attached plans accept independent local connections and clean up', asy
   const { temp, cwd } = testCheckout(t)
   const pool = new Pool()
   const pi: Pick<Host, 'events'> = { events: { on: () => () => {}, emit: () => assert.fail('Unexpected agent request') } }
-  const ctx = { cwd } as Context
+  const ctx = { cwd, isProjectTrusted: () => true } as Context
   async function attach(name: string) {
     const source = { cwd, path: name + '.md' }
     writeFileSync(join(cwd, source.path), '# Plan ' + name + '\n## WP1 — Search\n- [ ] T1 — Find records\n  - Done when: A record appears\n')

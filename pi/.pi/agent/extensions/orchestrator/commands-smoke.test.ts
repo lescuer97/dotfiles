@@ -6,9 +6,9 @@ import type { TUI } from '@earendil-works/pi-tui'
 import { inline } from './inline.ts'
 import { reviewPlan } from './binding.ts'
 import type { Context } from './host.ts'
-import { ensureIntegration } from './integration.ts'
 import { Pool } from './pool.ts'
 import { open } from './run.ts'
+import { perform } from './panel.ts'
 import { socketRequest, testCheckout } from './test-fixture.ts'
 
 test('socket commands append general and package corrections only to the draft', async t => {
@@ -17,10 +17,20 @@ test('socket commands append general and package corrections only to the draft',
   const source = { cwd, path: 'plan.md' }
   writeFileSync(join(cwd, source.path), '# Demo\n## WP2 — Search\n- [ ] T1 — Find records\n  - Done when: A record appears\n')
   const pi = { events: { on: () => () => {}, emit: () => assert.fail('Unexpected agent request') } }
-  const run = await open(pi, { cwd } as Context, source, directory, new Pool(), reviewPlan(source).fingerprint, () => {})
+  let trusted = true
+  const ctx = { cwd, isProjectTrusted: () => trusted } as Context
+  const run = await open(pi, ctx, source, directory, new Pool(), reviewPlan(source).fingerprint, () => {})
   try {
-    const main = ensureIntegration(directory, source)
-    const wp = await run.controller.provision('WP2', run.plan.head)
+    const trace = t.mock.method(run.broker, 'call')
+    const main = await run.workspace.integration()
+    const wp = await run.workspace.provision('WP2', run.plan.head)
+    await perform(ctx, run, 'pause')
+    assert.equal((await run.execution.inspect()).paused, true)
+    // Nested calls can return before the outer mock records its invocation.
+    assert.deepEqual(trace.mock.calls.map(c => c.arguments[0]).sort(), [
+      'plan.inspect', 'plan.pause', 'workspace.integration', 'workspace.provision',
+    ])
+    trace.mock.restore()
     writeFileSync(join(main, 'plan.lua'), 'one\n')
     writeFileSync(join(wp.cwd, 'search.lua'), 'two\n')
 
@@ -46,15 +56,21 @@ test('socket commands append general and package corrections only to the draft',
       { ...general, packageId: 'WP99' },
       { ...general, packageId: 'WP2' },
       { ...targeted, action: 'orchestrator.submit' },
+      { action: 'plan.pause', args: [] },
+      { action: 'workspace.install', args: [wp.cwd, 'worker'] },
     ]) {
       assert.match((await send(invalid)).error, /\S/)
       assert.equal(run.draft.text, draft)
     }
     assert.equal(existsSync(join(directory, 'conversation.jsonl')), false)
+    trusted = false
+    await assert.rejects(run.execution.pause(), /unavailable/)
+    await assert.rejects(run.editor.open(), /unavailable/)
     t.diagnostic('Two ordered draft blocks, no transcript')
   } finally {
     await run.close()
   }
+  await assert.rejects(run.execution.inspect(), /unavailable/)
 })
 
 test('internal calls and socket requests share one owner draft and reject foreign targets', async t => {
@@ -64,15 +80,15 @@ test('internal calls and socket requests share one owner draft and reject foreig
   async function attach(id: string) {
     const source = { cwd, path: id + '.md' }
     writeFileSync(join(cwd, source.path), '# Demo\n## WP1 — Search\n- [ ] T1 — Find records\n  - Done when: A record appears\n')
-    return open(pi, { cwd } as Context, source, join(temp, id), pool, reviewPlan(source).fingerprint, () => {})
+    return open(pi, { cwd, isProjectTrusted: () => true } as Context, source, join(temp, id), pool, reviewPlan(source).fingerprint, () => {})
   }
   const a = await attach('A')
   let b: typeof a | undefined
   try {
     b = await attach('B')
     for (const run of [a, b]) {
-      const main = ensureIntegration(run.directory, run.source)
-      const tree = await run.controller.provision('WP1', run.plan.head)
+      const main = await run.workspace.integration()
+      const tree = await run.workspace.provision('WP1', run.plan.head)
       for (const root of [main, tree.cwd]) writeFileSync(join(root, 'test.lua'), 'abc')
     }
     const ping = 'orchestrator.ping'
