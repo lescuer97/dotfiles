@@ -131,6 +131,8 @@ Editing a dotfiles worktree does not necessarily update the active extension. Co
 
 Run `npm run typecheck` and `npm test`. Tests use temporary repositories, Pi fixtures and local loopback port allocation. No provider credentials are required.
 
+Run `npm run smoke:neovim` from this extension directory for the full review flow. It needs tmux, Neovim and the dotfiles' Neovim plugins installed. It uses a private tmux server, temporary checkouts, this checkout's Neovim config and a stub Pi responder.
+
 ## Specialist reports and recovery
 
 Orchestrated jobs return one plain JSON object. The scheduler supplies success and failure examples with exact identifiers on every dispatch. It opts out of the extra pi-subagents acceptance fence because the runner removes that fence before returning the reply. Ordinary Pi subagents retain their configured policy.

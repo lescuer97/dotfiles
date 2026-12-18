@@ -14,6 +14,7 @@
     "node": ">=22.19.0"
   },
   "scripts": {
+    "smoke:neovim": "node --test --test-timeout=60000 neovim-smoke.ts",
     "smoke:commands": "node --test --test-timeout=15000 commands-smoke.test.ts",
     "smoke:socket": "node --test --test-timeout=15000 socket-smoke.test.ts",
     "preview": "node preview.ts",
