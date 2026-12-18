@@ -8,7 +8,7 @@ import { reviewPaths } from './review.ts'
 const diffOptions = ['--no-ext-diff', '--no-textconv', '--no-color', '--no-renames']
 const sensitive = /(^|\/)(\.env($|\.)|\.npmrc$|id_rsa$|credentials\.json$)|\.(pem|key|p12)$|[\x00-\x1f\x7f]/i
 
-function editable(cwd: string, file: string) {
+export function editable(cwd: string, file: string) {
   try {
     return file.startsWith(realpathSync(cwd) + sep) && realpathSync(file) === file &&
       lstatSync(file).isFile() && !sensitive.test(file.slice(cwd.length + 1))

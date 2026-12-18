@@ -24,6 +24,7 @@
     "@earendil-works/pi-durable": "1.10.0",
     "@earendil-works/pi-schema": "1.10.0",
     "@earendil-works/pi-tui": "1.10.0",
+    "moleculer": "0.15.2",
     "smol-toml": "1.9.1"
   },
   "devDependencies": {
