@@ -92,6 +92,30 @@ test('scheduler checks exclude blocked, unready, paused, unapproved and occupied
   assert.equal(await pool.hasSlot(), true)
 })
 
+test('transcript outages and unchanged transcripts require separate five-minute windows', async () => {
+  const { broker } = createBroker('test', async () => '')
+  let time = 0
+  const tracker = monitor(broker, () => {}, () => time)
+  async function check(at: number, error?: string) {
+    time = at
+    await tracker.sample({ runners: [{ id: 'one', label: 'WP1' }] }, async () => {
+      if (error) throw Error(error)
+      return 'same'
+    })
+    return tracker.findings()[0]
+  }
+  await check(0)
+  assert.equal(await check(299999, 'timeout'), undefined)
+  assert.equal(await check(300000, 'timeout'), undefined)
+  const outage = await check(599999, 'timeout')
+  assert.match(outage.label, /unavailable/)
+  assert.equal(outage.details[1], 'timeout')
+  assert.equal((await check(600000, 'bad\x1bheader')).details[1], 'bad?header')
+  assert.equal(await check(600001), undefined)
+  assert.match((await check(900001)).label, /No worker activity/)
+  tracker.close()
+})
+
 test('missing activity is visible and a late reply cannot refresh a closed run', async () => {
   const { broker } = createBroker('test', async () => '')
   let time = 0

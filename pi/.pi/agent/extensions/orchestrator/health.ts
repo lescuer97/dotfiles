@@ -1,3 +1,5 @@
+import { activityError } from './inspector.ts'
+import { isDeepStrictEqual } from 'node:util'
 import type { ServiceBroker } from 'moleculer'
 import type { Receipt } from './broker.ts'
 import type { Attempt, Run } from './binding.ts'
@@ -23,8 +25,9 @@ export function monitor(broker: ServiceBroker, changed: () => void, now = Date.n
   let waiting: { key: string; since: number } | undefined
   function report(id: string, finding?: Omit<Finding, 'id'>) {
     if (finding) {
-      if (findings.get(id)?.label === finding.label) return
-      findings.set(id, { id, ...finding })
+      const next = { id, ...finding }
+      if (isDeepStrictEqual(findings.get(id), next)) return
+      findings.set(id, next)
     } else if (!findings.delete(id)) return
     changed()
   }
@@ -67,16 +70,21 @@ export function monitor(broker: ServiceBroker, changed: () => void, now = Date.n
         report('quiet-' + id)
       }
       await Promise.all(runners.map(async ({ id, label }) => {
-        const digest = await activity(id).catch(() => undefined)
+        let digest: string | undefined
+        let reason: string | undefined
+        try { digest = await activity(id) }
+        catch (error) { reason = activityError(error) }
         if (closed) return
         const prior = quiet.get(id)
-        // Missing observations cannot prove either progress or a stopped worker.
-        const since = prior && (digest === undefined || prior.digest === digest) ? prior.since : time
-        quiet.set(id, { since, digest: digest ?? prior?.digest })
+        // Start a fresh observation window on loss or recovery of transcript access.
+        const since = prior && prior.digest === digest ? prior.since : time
+        quiet.set(id, { since, digest })
         report('quiet-' + id, time - since >= 300000 ? {
           label: (digest ? 'No worker activity' : 'Worker activity unavailable') + ' · ' + label,
           action: 'activity ' + id,
-          details: ['No confirmed transcript change for five minutes. A tool may still be running. Inspect before intervening.'],
+          details: reason
+            ? ['Transcript checks have failed for five minutes. The worker may still be running.', reason]
+            : ['Transcript unchanged for five minutes. A tool may still be running. Inspect before intervening.'],
         } : undefined)
       }))
     },

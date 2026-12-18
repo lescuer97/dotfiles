@@ -141,7 +141,7 @@ The coordinator checks attached plans every 15 seconds. The private health servi
 
 - **Repeated failure** appears after three consecutive matching errors for a command on the same broker. Success clears the warning. Separately, if the same specialist check produces the same blocker three times, automatic correction stops for that package. Inspect the evidence and supply new guidance. Other packages can continue.
 - **Scheduler stalled** appears after a minute of seeing the same eligible work and available project capacity without a launch. Waiting for setup, merge verification or a capacity retry does not count. Select the finding to reconcile and resume.
-- **No worker activity** appears after five minutes without a change in the selected runner’s transcript. If the transcript cannot be verified, the warning says activity is unavailable. Select it to inspect the runner. A long tool call can be quiet. The monitor never stops workers.
+- **No worker activity** appears after five minutes without a change in the selected runner’s transcript. Five minutes of failed transcript checks produces a separate **Worker activity unavailable** warning with the latest error. A successful check clears it and starts a fresh inactivity timer. Select it to inspect the runner. A long tool call can be quiet. The monitor never stops workers.
 
 The monitor keeps command error fingerprints, transcript digests and timers in memory. Reloading resets those observations. The package correction history survives reload. Checks require a responsive coordinator and scheduler queue.
 
