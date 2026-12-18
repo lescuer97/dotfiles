@@ -10,20 +10,31 @@ import { Pool } from './pool.ts'
 import type { Run } from './panel.ts'
 import { testCheckout } from './test-fixture.ts'
 
-// Explicit smoke only. Use a private tmux server, the repository config and a stub Pi.
+// Explicit smoke only. Load the repository's review module without the user's plugins.
 test('review five selections in three Neovim windows and submit one edited chat', async t => {
   const { temp, cwd } = testCheckout(t)
   const server = join(temp, 'tmux')
   const tmux = (...args: string[]) => execFileSync('tmux', ['-S', server, ...args],
     { encoding: 'utf8', timeout: 5000 }).trim()
-  const previous = process.env
-  process.env = {
-    ...previous, XDG_CONFIG_HOME: resolve('../../../../../nvim/.config'),
+  const overrides = {
+    XDG_CONFIG_HOME: join(temp, 'config'), XDG_DATA_HOME: join(temp, 'data'),
     XDG_CACHE_HOME: join(temp, 'cache'), XDG_STATE_HOME: join(temp, 'state'),
-    NVIM_LOG_FILE: '/dev/null', PI_WORK_PACKAGE_ID: 'WP99', PATH: temp + ':' + previous.PATH,
+    NVIM_LOG_FILE: '/dev/null', PI_WORK_PACKAGE_ID: 'WP99', PATH: temp + ':' + process.env.PATH,
+    PI_SMOKE_MODULE: resolve('../../../../../nvim/.config/nvim/lua/custom/orchestrator.lua'),
+    VIMINIT: 'set noloadplugins noshowmode shadafile=NONE noswapfile | lua vim.g.mapleader = " "; ' +
+      'dofile(vim.env.PI_SMOKE_MODULE).setup(vim.env.PI_ORCHESTRATOR_ID, vim.env.PI_ORCHESTRATOR_SOCKET, ' +
+      'vim.env.PI_WORK_PACKAGE_ID)',
+    LG_CONFIG_FILE: join(temp, 'lazygit.yml'),
   }
-  process.env.LG_CONFIG_FILE = join(temp, 'lazygit.yml')
-  writeFileSync(process.env.LG_CONFIG_FILE, 'git:\n  autoFetch: false\ndisableStartupPopups: true\n')
+  const previous = [...Object.keys(overrides), 'TMUX', 'TMUX_PANE'].map(key => [key, process.env[key]] as const)
+  t.after(() => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
+  Object.assign(process.env, overrides)
+  writeFileSync(overrides.LG_CONFIG_FILE, 'git:\n  autoFetch: false\ndisableStartupPopups: true\n')
   delete process.env.TMUX
   delete process.env.TMUX_PANE
   const input = join(temp, 'submitted')
@@ -32,6 +43,7 @@ test('review five selections in three Neovim windows and submit one edited chat'
   const runs: Run[] = []
   try {
     process.env.TMUX = server + ',' + tmux('display-message', '-p', '#{pid}') + ',0'
+    process.env.TMUX_PANE = tmux('display-message', '-p', '#{pane_id}')
     const { open } = await import('./run.ts')
     const { perform, rowsFor } = await import('./panel.ts')
     const pool = new Pool()
@@ -64,6 +76,7 @@ test('review five selections in three Neovim windows and submit one edited chat'
     const visible = (pane: string, pattern: RegExp) => t.waitFor(() => assert.match(screen(pane), pattern))
     const keys = (pane: string, ...args: string[]) => tmux('send-keys', '-t', pane, ...args)
     const panes: Record<string, string> = {}
+    let generalStatusPane = ''
     for (const scope of ['General', 'WP1', 'WP2']) {
       const id = scope === 'General' ? undefined : scope
       const cwd = await run.workspace.checkout(id)
@@ -72,6 +85,7 @@ test('review five selections in three Neovim windows and submit one edited chat'
       const pane = tmux('display-message', '-p', '#{pane_id}')
       assert.equal(pane, left)
       assert.ok(right)
+      if (!id) generalStatusPane = right
       const info = (target: string, format: string) => tmux('display-message', '-p', '-t', target, format)
       assert.equal(info(left, '#{pane_current_path}'), cwd)
       assert.equal(info(right, '#{pane_current_path}'), cwd)
@@ -86,6 +100,14 @@ test('review five selections in three Neovim windows and submit one edited chat'
       assert.match(screen(pane), new RegExp(scope + ' excerpt'))
     }
     t.diagnostic('Neovim focused left and Lazygit displaying changes right in General, WP1 and WP2')
+    const windows = tmux('list-windows', '-F', '#{window_id}')
+    tmux('select-pane', '-t', generalStatusPane)
+    assert.equal(tmux('display-message', '-p', '-t', panes.General, '#{window_active}'), '0')
+    await perform(ctx, run, 'nvim')
+    assert.equal(tmux('display-message', '-p', '#{pane_id}'), panes.General)
+    assert.equal(tmux('list-windows', '-F', '#{window_id}'), windows)
+    assert.match(screen(panes.General), /General excerpt/)
+    t.diagnostic('Repeated open switched back to the existing General window and focused Neovim')
     let editor!: Component
     ctx.ui.chatSkills = async () => [{ name: 'skill:code-review', description: 'Review changes' }]
     ctx.ui.custom = custom(view => {
@@ -140,6 +162,5 @@ test('review five selections in three Neovim windows and submit one edited chat'
   } finally {
     await Promise.allSettled(runs.map(run => run.close()))
     tmux('kill-server')
-    process.env = previous
   }
 })

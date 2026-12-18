@@ -50,6 +50,8 @@ The coordinator resolves the name from its own Pi registry and includes the sele
 
 Start Pi inside tmux with both `nvim` and `lazygit` on PATH and this repository's Neovim configuration active. Choose **Open Neovim · integration** for general feedback or **Open Neovim** under a package for scoped feedback. Both panes start in the selected worktree. Focus stays on Neovim on the left, with files read-only by default. Lazygit shows changes on the right. Workers keep running. Pause and wait for them to finish before changing files or Git state.
 
+Open the same checkout again to focus its existing Neovim pane if both review panes are still running in this tmux session with the same orchestrator, socket and package scope. If the pair no longer matches, Pi opens a fresh window and leaves the old panes alone.
+
 1. Check the connection with `:OrchestratorStatus`.
 2. Select characters or whole lines and press **Space o c** or run `:OrchestratorComment` on the selection. Type a comment. Enter appends it to the draft and Escape cancels. If acknowledgement is lost, check the draft before retrying.
 3. Return to **Chat with orchestrator** in the owning Pi dashboard. General and package comments appear together with the file, range and selected text. Edit the draft and press Enter to submit once. Escape keeps the draft until the run closes.
