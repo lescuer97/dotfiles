@@ -90,6 +90,11 @@ P.S. You can delete this when you're done too. It's your config now! :)
 vim.g.mapleader = " "
 -- vim.g.maplocalleader = " "
 
+local orchestrator, socket = vim.env.PI_ORCHESTRATOR_ID or "", vim.env.PI_ORCHESTRATOR_SOCKET or ""
+if orchestrator ~= "" and socket ~= "" then
+	require("custom.orchestrator").setup(orchestrator, socket)
+end
+
 -- Set to true if you have a Nerd Font installed and selected in the terminal
 vim.g.have_nerd_font = true
 
