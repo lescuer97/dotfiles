@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import type { TUI } from '@earendil-works/pi-tui'
+import { inline } from './inline.ts'
 import { reviewPlan } from './binding.ts'
 import type { Context } from './host.ts'
 import { ensureIntegration } from './integration.ts'
@@ -52,5 +54,59 @@ test('socket commands append general and package corrections only to the draft',
     t.diagnostic('Two ordered draft blocks, no transcript')
   } finally {
     await run.close()
+  }
+})
+
+test('internal calls and socket requests share one owner draft and reject foreign targets', async t => {
+  const { temp, cwd } = testCheckout(t)
+  const pool = new Pool()
+  const pi = { events: { on: () => () => {}, emit: () => assert.fail('Unexpected agent request') } }
+  async function attach(id: string) {
+    const source = { cwd, path: id + '.md' }
+    writeFileSync(join(cwd, source.path), '# Demo\n## WP1 — Search\n- [ ] T1 — Find records\n  - Done when: A record appears\n')
+    return open(pi, { cwd } as Context, source, join(temp, id), pool, reviewPlan(source).fingerprint, () => {})
+  }
+  const a = await attach('A')
+  let b: typeof a | undefined
+  try {
+    b = await attach('B')
+    for (const run of [a, b]) {
+      const main = ensureIntegration(run.directory, run.source)
+      const tree = await run.controller.provision('WP1', run.plan.head)
+      for (const root of [main, tree.cwd]) writeFileSync(join(root, 'test.lua'), 'abc')
+    }
+    const ping = 'orchestrator.ping'
+    const comment = 'orchestrator.comment'
+    const target = { orchestratorId: a.orchestratorId }
+    const socket = (action: string, params: object) =>
+      socketRequest(a.socketPath, JSON.stringify({ action, ...params }) + '\n')
+    assert.deepEqual(await a.broker.call(ping, target), await socket(ping, target))
+    const general = { ...target, file: { name: 'test.lua', path: 'test.lua' },
+      selection: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 4, text: 'abc' }, comment: 'First' }
+    const wp = { ...general, packageId: 'WP1', comment: 'Second' }
+    assert.deepEqual(await a.broker.call(comment, general), { accepted: true })
+    const tui = { terminal: { rows: 80 }, requestRender() {} } as unknown as TUI
+    const editor = inline(tui, 'Chat', a.draft.text, true, value => assert.equal(value, undefined), a.draft)
+    editor.handleInput!('!')
+    assert.deepEqual(await socket(comment, wp), { accepted: true })
+    assert.match(editor.render(100).join(''), /Second/)
+    editor.handleInput!('?')
+    await a.broker.call(comment, { ...wp, comment: 'Third' })
+    editor.handleInput!('\x1b')
+    const before = a.draft.text
+    assert.deepEqual(before.match(/^## .+$/gm), ['## General', '## WP1', '## WP1'])
+    assert.match(before, /First!\?.*Second.*Third/s)
+    for (const [action, params] of [
+      [ping, { orchestratorId: b.orchestratorId }],
+      [comment, { ...wp, file: { name: 'test.lua', path: '../test.lua' } }],
+    ] as const) {
+      await assert.rejects(a.broker.call(action, params))
+      assert.ok((await socket(action, params)).error)
+    }
+    assert.equal(a.draft.text, before)
+    assert.equal(b.draft.text, '')
+    for (const run of [a, b]) assert.equal(existsSync(join(run.directory, 'conversation.jsonl')), false)
+  } finally {
+    await Promise.all([a.close(), b?.close()])
   }
 })

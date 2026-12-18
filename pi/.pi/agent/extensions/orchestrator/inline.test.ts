@@ -1,3 +1,6 @@
+import { writeFileSync } from 'node:fs'
+import { createBroker } from './broker.ts'
+import { temporaryDirectory } from './test-fixture.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { TUI } from '@earendil-works/pi-tui'
@@ -17,4 +20,39 @@ for (const multi of [true, false]) test('inline ' + (multi ? 'editor' : 'input')
   view.handleInput!('\r')
   open().handleInput!('\x1b')
   assert.deepEqual(replies, [multi ? 'Start\nx' : 'Startx', undefined])
+})
+
+test('live chat preserves the caret, manual edits and pending comments across Escape', async t => {
+  const cwd = temporaryDirectory(t)
+  writeFileSync(cwd + '/a', 'x')
+  const { broker, draft } = createBroker('A', async () => cwd)
+  t.after(() => broker.stop())
+  await broker.start()
+  const append = (comment: string) => broker.call('orchestrator.comment', {
+    orchestratorId: 'A', file: { name: 'a', path: 'a' }, comment,
+    selection: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 2, text: 'x' },
+  })
+  let renders = 0
+  const tui = { terminal: { rows: 60 }, requestRender() { renders++ } } as unknown as TUI
+  const replies: (string | undefined)[] = []
+  const open = () => inline(tui, 'Chat', draft.text, true, value => replies.push(value), draft)
+  await append('AB')
+  const view = open()
+  view.render(80)
+  view.handleInput!('\x1b[D')
+  view.handleInput!('1')
+  const before = renders
+  await append('second')
+  assert.ok(renders > before)
+  view.handleInput!('2')
+  assert.match(view.render(80).join('\n'), /second/)
+  view.handleInput!('\x1b')
+  assert.deepEqual(replies, [undefined])
+  assert.equal(broker.localBus.listenerCount('draft.append'), 0)
+  assert.match(draft.text, /A12B\n\n## General.*second$/s)
+  const saved = draft.text
+  open().handleInput!('\r')
+  assert.deepEqual(replies, [undefined, saved])
+  assert.equal(draft.text, '')
+  assert.equal(broker.localBus.listenerCount('draft.append'), 0)
 })

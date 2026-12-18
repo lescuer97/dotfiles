@@ -10,7 +10,13 @@ export function createBroker(orchestratorId: string, checkout: (packageId?: stri
     internalServices: false,
     skipProcessEventRegistration: true,
   })
-  const draft = { text: '' }
+  const draft = {
+    text: '',
+    onAppend(append: (suffix: string) => void) {
+      broker.localBus.on('draft.append', append)
+      return () => broker.localBus.off('draft.append', append)
+    },
+  }
   const enqueue = serialQueue()
 
   function check(params: unknown) {
@@ -34,7 +40,9 @@ export function createBroker(orchestratorId: string, checkout: (packageId?: stri
           const cwd = await checkout(packageId)
           check(ctx.params)
           const block = formatComment(ctx.params, cwd)
-          draft.text += (draft.text ? '\n\n' : '') + block
+          const suffix = (draft.text ? '\n\n' : '') + block
+          draft.text += suffix
+          broker.localBus.emit('draft.append', suffix)
           return { accepted: true }
         })
       },
@@ -42,3 +50,5 @@ export function createBroker(orchestratorId: string, checkout: (packageId?: stri
   })
   return { broker, draft }
 }
+
+export type ChatDraft = ReturnType<typeof createBroker>['draft']
