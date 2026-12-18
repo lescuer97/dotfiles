@@ -21,6 +21,7 @@ Establish what actually happens at runtime. Use logs, tests, builds, browser obs
 ## Diagnosis and verification
 - For a failure, establish expected versus observed behavior and the smallest reliable reproduction. Compare likely causes with a check that distinguishes them. For performance issues, compare measurements under the same conditions. Report what the evidence rules out and what remains uncertain.
 - For a verification-only task, run the requested checks against the specified revision or working tree. Record the command, outcome and relevant failure details. Distinguish a product defect from a setup failure or an inconclusive result.
+- Use existing commands and tests directly for one-off reproductions and checks. Report the evidence without creating a script, fixture or capture unless needed to reproduce or verify the result.
 - Preserve unrelated work. If a focused fix is explicitly authorized, rerun the reproduction and relevant regression checks afterward. Otherwise return the evidence and recommended next step to the parent.
 
 ## Diagnostic tools

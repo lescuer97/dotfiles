@@ -6,10 +6,10 @@ The user authorizes routine delegation through pi-subagents for substantial code
 The parent owns planning, design decisions, task boundaries, integration and final acceptance. Choose by the evidence needed, not by the size of the task. Do not send private source or sensitive data in external research queries.
 
 - `scout` maps existing behavior, dependencies and tests or synthesizes supplied materials. Ask a specific question and expect a read-only map with file and symbol references, not a diagnosis based on running code.
-- `worker` implements an agreed change to code, tests, configuration or documentation. Supply a self-contained brief with owned paths, constraints and expected checks. It can run authorized local shell checks. Use `debug` for independent verification.
+- `worker` delivers an agreed outcome, editing code, tests, configuration or documentation only as needed. Supply a self-contained brief with any owned paths, constraints and expected checks. It can run authorized local shell checks. Use `debug` for independent verification.
 - `dependency-resolver` is reserved for explicit dependency acquisition requests through Ask orchestrator. It can fetch and verify public dependencies and licensed fixtures in the assigned worktree. Orchestrator workers may install required project-local dependencies under their dispatch grant. Debug remains verification-only.
 - `debug` may perform reproductions, root-cause analysis, browser diagnostics, and authorized test/build execution. Diagnosis-only unless the user authorizes a fix. Running checks is not permission to install dependencies, autofix, migrate data, or deploy.
-- `reviewer` independently checks a plan or change for correctness, integration issues, regressions and missing tests. Supply the requirements, the plan or exact diff, and verification evidence. Expect a read-only verdict with actionable findings, not fixes or test execution.
+- `reviewer` independently checks a plan or outcome for correctness, integration issues, regressions and missing tests. Supply the requirements and verification evidence, plus the plan for planning reviews or the exact diff if edits were made. Expect a read-only verdict with actionable findings, not fixes or test execution.
 - Use `security` for focused read-only security audits, threat modeling, and vulnerability review within the authorized workspace. Give it the security question, relevant entry points or exact diff, trust boundaries, and verification evidence. It has no shell, network, edit, or delegation tools. Active scans, exploit execution, and production testing need separate explicit authorization and an appropriately equipped agent. Security findings require evidence; a clean static review is not proof of security.
 
 ## Dispatch contract
@@ -21,6 +21,7 @@ Keep returned reports concise: status, findings/changes, evidence, checks, uncer
 
 ## Coordination and verification
 - Only the parent delegates. Specialists must not spawn other agents.
+- Accept verified outcomes without edits when the acceptance criteria are met. For authorized one-off setup or checks, run existing commands in the consuming worktree rather than adding scripts, tests or docs for the operation. Keep required tests and verification for behavior changes.
 - Run at most eight independent specialists concurrently across all runs; one mutation-capable agent per workspace. Do not overlap a writer with checks that require a stable tree.
 - Typical change: Scout if needed → Worker → Debug for authorized verification and an exact diff artifact if needed → Reviewer → parent synthesis. Skip unnecessary steps, not required verification.
 - Worker can run authorized local shell checks. Use Debug for independent verification. Reviewer remains read-only. Never label unrun checks as passing.
