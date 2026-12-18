@@ -7,7 +7,8 @@ function evidence(a: Attempt) {
   return [a.agent + ' · ' + (a.stage ?? a.task) + ' · ' + a.state, a.runId ?? a.requestId, a.evidence ?? ''].filter(Boolean)
 }
 
-export function planRows(plan: ReturnType<typeof reviewPlan>, state: Awaited<ReturnType<typeof inspectExecution>>): Row[] {
+export function planRows(plan: ReturnType<typeof reviewPlan>, state: Awaited<ReturnType<typeof inspectExecution>>,
+  capacity?: 'waiting' | 'exhausted'): Row[] {
   const rows: Row[] = []
   function control(label: string, action: string, description: string, level = 0) {
     rows.push({ id: action, label, action, details: [description], level, tone: 'accent' })
@@ -19,7 +20,11 @@ export function planRows(plan: ReturnType<typeof reviewPlan>, state: Awaited<Ret
     control('Final delivery', 'delivery', 'Inspect the integrated changes and verification results.')
   } else if (state.workspaces.length) {
     if (!state.paused && state.attempts.length) control('Pause', 'pause', 'Stop new dispatches. Running specialists may finish.')
-    if (state.paused || state.attempts.length) control('Resume', 'resume', 'Reconcile existing attempts and dispatch eligible work.')
+    if (capacity && !state.paused) {
+      rows.push({ id: 'capacity', label: 'Waiting for capacity', tone: 'warn',
+        details: [capacity === 'waiting' ? 'Pi is full. Retrying automatically.' : 'Automatic retries exhausted. Retry when a slot is free.'] })
+      if (capacity === 'exhausted') control('Retry dispatch', 'resume', 'Reconcile current attempts and retry eligible work.')
+    } else if (state.paused || state.attempts.length) control('Resume', 'resume', 'Reconcile existing attempts and dispatch eligible work.')
     else control('Start', 'start', 'Run eligible tasks in provisioned worktrees.')
   }
   for (const pkg of plan.packages) {

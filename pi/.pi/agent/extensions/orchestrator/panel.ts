@@ -16,6 +16,7 @@ import type { open } from './run.ts'
 
 export type Run = Awaited<ReturnType<typeof open>>
 export type RunPreview = Pick<Run, 'plan' | 'started' | 'directory'> & {
+  capacity?: 'waiting' | 'exhausted'
   state: Awaited<ReturnType<Run['execution']['inspect']>>
 }
 export type Preferences = { width?: number; folded?: string[]; selected?: string; hidden?: boolean; nested?: boolean; top?: number }
@@ -90,7 +91,7 @@ export async function show(
   }
 }
 
-export function rowsFor({ plan, directory, started, state }: RunPreview) {
+export function rowsFor({ plan, directory, started, state, capacity }: RunPreview) {
   // Only display the expected location here. Validate the actual worktree when sending.
   const location = existsSync(join(directory, 'integration.json')) ? join(directory, 'worktrees', 'main') : plan.cwd
   const rows: Row[] = [
@@ -124,7 +125,7 @@ export function rowsFor({ plan, directory, started, state }: RunPreview) {
     })
   if (started && !state.paused && !state.attempts.length)
     rows.push({ id: 'pause', action: 'pause', label: 'Pause', details: ['Stop queued work.'] })
-  for (const row of planRows(plan, state)) {
+  for (const row of planRows(plan, state, capacity)) {
     const attempt = state.attempts.find((a) => a.requestId === row.id)
     if (attempt?.runId && !row.action) row.action = 'activity ' + attempt.runId
     rows.push(row)

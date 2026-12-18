@@ -72,9 +72,12 @@ export function misplaced(source: Source, fingerprint: string, state: State, id:
   }
 }
 
-export function repair(source: Source, fingerprint: string, state: State, id: string) {
+// The queue owner persists intent and outcome in separate durable commits.
+// No filesystem mutation takes place inside a replayable transaction.
+export function repair(source: Source, fingerprint: string, state: State, id: string, description: string, evidence: string) {
   const fix = misplaced(source, fingerprint, state, id)
-  if (!fix) return
+  if (!fix || fix.evidence !== evidence || fix.description !== description)
+    throw Error('Evidence changed. Inspect again.')
   fix.apply()
-  return fix.description + ' · ' + fix.evidence
+  return description + ' · ' + evidence
 }

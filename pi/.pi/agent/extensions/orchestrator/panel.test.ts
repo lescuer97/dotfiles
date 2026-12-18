@@ -227,7 +227,27 @@ test('sidebar discovers, cancels, provisions and restores a plan without launchi
     try {
       const exit = await Promise.race([composing, opened.then(() => { throw Error('Chat did not open') })])
       try {
-        assert.equal(await client.request(previous, 'pause'), 'Paused')
+        const oldPath = process.env.PATH
+        const release = join(temp, 'reply')
+        const pending = join(temp, 'model-started')
+        writeFileSync(join(temp, 'pi'), `#!/bin/sh
+cat >/dev/null
+touch "${pending}"
+while [ ! -f "${release}" ]; do sleep 0.05; done
+echo reply
+`, { mode: 0o700 })
+        process.env.PATH = temp + ':' + oldPath
+        const question = client.request(previous, 'chat', 'Are we ready?')
+        try {
+          await t.waitFor(() => assert.ok(existsSync(pending)), { timeout: 5000 })
+          assert.equal(await client.request(previous, 'pause'), 'Paused')
+          await assert.rejects(client.request(previous, 'steer retired', 'check'), /no longer running/)
+          await assert.rejects(client.request(previous, 'stop retired'), /coordinator window/)
+        } finally {
+          process.env.PATH = oldPath
+          writeFileSync(release, '')
+          assert.equal(await question, 'reply')
+        }
       } finally {
         chatOpen = undefined
         exit()

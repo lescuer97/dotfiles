@@ -1,3 +1,4 @@
+import { misplaced, repair as applyRepair } from './repair.ts'
 import { stopRunner } from './cancel.ts'
 import { finishResolution, verifyDependencies } from './dependencies.ts'
 import type { Recovery } from './chat.ts'
@@ -7,9 +8,9 @@ import { serialQueue, type Pool } from './pool.ts'
 import { randomUUID } from 'node:crypto'
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
 import { createRegistry } from '@earendil-works/pi-durable'
-import { active, retire, permissionBlock, canSkip, reviewPlan, runDoc, type Attempt, type Round, type Run, type Source } from './binding.ts'
+import { active, retire, permissionBlock, canSkip, reviewPlan, runDoc, type Attempt, type Round, type Run, type Source, type Workspace } from './binding.ts'
 import { withCoordinator } from './durable.ts'
-import { call, object, CapacityFull, type ParentBus } from './rpc.ts'
+import { call, object, CapacityFull, Unconfirmed, type ParentBus } from './rpc.ts'
 import { checkWorkspace, provisionWorkspace } from './worktrees.ts'
 import { observed, parseReport, responseFormat } from './native.ts'
 import { acceptStage, beginReview, nextReview, reconcileExpansion, reviewPaths, validate } from './review.ts'
@@ -54,9 +55,12 @@ function blockedTask(run: Run, source: Source, taskId: string) {
   return { blocked, tree, target }
 }
 
-type Repair = (state: ReturnType<typeof snapshot>, packageId: string) => string | undefined
+type Repair = {
+  correctAutomatic(id: string): Promise<void>
+  repair(id: string, description: string, evidence: string): Promise<string>
+}
 
-function correct(run: Run, source: Source, packageId: string, human?: string, repair?: Repair, repaired = false, scopeReview = false) {
+function candidate(run: Run, source: Source, packageId: string, human?: string) {
   const attempts = run.attempts
   const round = run.rounds.findLast(r => r.packageId === packageId)
   const blocked = attempts.filter(a => a.packageId === packageId && a.state === 'blocked' &&
@@ -71,7 +75,14 @@ function correct(run: Run, source: Source, packageId: string, human?: string, re
   if (!tree) return false
   checkWorkspace(source.cwd, tree)
   if (round && reviewPaths(tree).all.some(path => !round.paths.includes(path))) return false
-  const evidence = !human ? repair?.(snapshot(run), packageId) : undefined
+  if (!human && blocked.some(a => a.repair)) return false
+  return { attempts, round, blocked, task, tree }
+}
+
+function correct(run: Run, source: Source, packageId: string, human?: string, evidence?: string, repaired = false, scopeReview = false) {
+  const eligible = candidate(run, source, packageId, human || evidence)
+  if (!eligible) return false
+  const { attempts, round, blocked, task, tree } = eligible
   if (round && blocked.length === 1 && blocked[0].stage === 'simplify') {
     scopeReview ||= !human && blocked[0].requestScope === true
   } else if (scopeReview) return false
@@ -102,15 +113,20 @@ function correct(run: Run, source: Source, packageId: string, human?: string, re
   return true
 }
 
-function next(directory: string, run: Run, source: Source, limit: number, ready?: (cwd: string) => boolean, repair?: Repair) {
+export type DispatchHooks = {
+  available?(): boolean
+  dispatch?(): Promise<string | undefined>
+  changed?(): void
+  failed?(error: unknown): void
+  eligible?(tree: Workspace, state: ReturnType<typeof snapshot>): boolean
+  invalidate?(): void
+}
+
+function next(directory: string, run: Run, source: Source, limit: number, ready?: (cwd: string) => boolean, eligible?: DispatchHooks['eligible']) {
   if (run.paused) return
   const plan = reviewPlan(source)
   if (run.approval?.fingerprint !== plan.fingerprint) throw Error('Plan or checkout changed')
-  // Re-read the document proxy after assigning a new array so pushes are journaled.
   if (run.attempts.filter(active).length >= limit || run.attempts.some(a => active(a) && a.state !== 'running')) return
-  for (const tree of run.workspaces) {
-    if (!ready || ready(tree.cwd)) correct(run, source, tree.packageId, undefined, repair)
-  }
   const attempts = run.attempts
   function reserve(cwd: string, attempt: Attempt, task: string) {
     attempts.push(attempt)
@@ -203,13 +219,29 @@ export function usedRunId(run: Run, id: string, exceptRequest?: string) {
 // RPC, even if the host dies between the external launch and its acknowledgement.
 type PrepareEnvironment = (cwd: string) => Promise<void>
 
-async function schedule(bus: ParentBus, directory: string, source: Source, limit: number, batch: number, ready?: (cwd: string) => boolean, repair?: Repair, prepareEnvironment?: PrepareEnvironment) {
+async function schedule(bus: ParentBus, directory: string, source: Source, limit: number, batch: number, ready?: (cwd: string) => boolean, repair?: Repair, prepareEnvironment?: PrepareEnvironment, hooks?: DispatchHooks) {
+  // The receiving plan owns this grant. Finish corrections before acquiring
+  // the reservation transaction, never enqueue again inside the same grant.
+  if (repair) {
+    const state = await inspectExecution(directory)
+    const live = state.attempts.filter(active)
+    if (!state.paused && live.length < limit && live.every(a => a.state === 'running')) {
+      for (const tree of state.workspaces) {
+        if ((!ready || ready(tree.cwd)) && state.attempts.some(a => a.packageId === tree.packageId && a.state === 'blocked'))
+          await repair.correctAutomatic(tree.packageId)
+      }
+    }
+  }
   return withCoordinator(directory, createRegistry(), async harness => {
     const root = await harness.root(context)
     const launched: string[] = []
     for (let slot = 0; slot < batch; slot++) {
       if (bus.signal?.aborted) break
-      const entry = await root.commit(async tx => next(directory, await tx.doc(runDoc, root.id), source, limit, ready, repair), context)
+      const entry = await root.commit(async tx => {
+        const run = await tx.doc(runDoc, root.id)
+        if (hooks?.available?.() === false) throw Error('Scheduler grant expired')
+        return next(directory, run, source, limit, ready, hooks?.eligible)
+      }, context)
       if (!entry) break
       let id: unknown
       let failure: unknown
@@ -217,6 +249,7 @@ async function schedule(bus: ParentBus, directory: string, source: Source, limit
       try {
         if (entry.params.agent === 'debug') await prepareEnvironment?.(entry.params.cwd)
         bus.signal?.throwIfAborted()
+        if (hooks?.available?.() === false) throw Error('Scheduler grant expired')
         spawnRequested = true
         const details = await call(bus, entry.requestId, 'spawn', entry.params)
         id = details.runId ?? details.asyncId
@@ -247,8 +280,11 @@ async function schedule(bus: ParentBus, directory: string, source: Source, limit
           }
         }, context)
       }
-      if (failure instanceof CapacityFull) break
-      if (launched.length !== slot + 1) throw Error('Unconfirmed launch; reconcile before retrying')
+      if (failure instanceof CapacityFull) {
+        if (hooks) throw failure
+        break
+      }
+      if (launched.length !== slot + 1) throw new Unconfirmed('Unconfirmed launch; reconcile before retrying')
     }
     return launched
   })
@@ -364,13 +400,25 @@ async function reconcile(bus: ParentBus, directory: string, source: Source, work
 
 // One controller per parent session. Serialize notifications so an early close
 // cannot race the durable launch receipt, or two completions fight for the lock.
-export function executionController(bus: ParentBus, directory: string, source: Source, pool?: Pool, ready?: (cwd: string) => boolean, repair?: Repair, prepareEnvironment?: PrepareEnvironment) {
+export function executionController(bus: ParentBus, directory: string, source: Source, pool?: Pool, ready?: (cwd: string) => boolean, repair?: Repair, prepareEnvironment?: PrepareEnvironment, hooks?: DispatchHooks) {
+  const corrections = repair ?? { correctAutomatic, repair: repairFiles }
+  // The receiving run's broker checks trust. A grant is valid only inside
+  // Pool.fill's queue turn, so it must not acquire the writer queue again.
+  async function grant(): Promise<string | undefined> {
+    if (!pool || !member?.granted()) throw Error('No current scheduler grant')
+    return (await schedule(bus, directory, source, pool.limit, 1, ready, corrections, prepareEnvironment, {
+      ...hooks, available: () => member.granted() && hooks?.available?.() !== false,
+    }))[0]
+  }
   const member = pool?.register(directory, {
     signal: bus.signal,
     count: async () => (await inspectExecution(directory)).attempts.filter(active).length,
-    launch: async () => (await schedule(bus, directory, source, pool.limit, 1, ready, repair, prepareEnvironment))[0],
+    launch: hooks?.dispatch ?? grant,
+    changed: hooks?.changed,
+    failed: hooks?.failed,
+    invalidate: hooks?.invalidate,
   })
-  const dispatch = (enable = false) => member ? member.dispatch(enable) : schedule(bus, directory, source, 2, 2, ready, repair, prepareEnvironment)
+  const dispatch = (enable = false) => member ? member.dispatch(enable) : schedule(bus, directory, source, 2, 2, ready, corrections, prepareEnvironment)
   const enqueue = pool?.enqueue ?? serialQueue()
   // The caller already owns the scheduler queue. These private actions must never re-enter it.
   let dependencies = { verify: verifyDependencies }
@@ -379,6 +427,49 @@ export function executionController(bus: ParentBus, directory: string, source: S
     reconcile: () => reconcile(bus, directory, source, worker),
   }
   let worker = settlement
+  async function correctAutomatic(id: string) {
+    bus.signal?.throwIfAborted()
+    if (member && !member.granted()) throw Error('No current scheduler grant')
+    const fix = await session(directory, run => {
+      if (run.paused || !run.approval || !candidate(run, source, id)) return
+      if (reviewPlan(source).fingerprint !== run.approval.fingerprint) throw Error('Plan or checkout changed')
+      const proposal = misplaced(source, run.approval.fingerprint, snapshot(run), id)
+      if (!proposal) return void correct(run, source, id)
+      return { description: proposal.description, evidence: proposal.evidence }
+    })
+    if (!fix) return
+    const evidence = await corrections.repair(id, fix.description, fix.evidence)
+    await session(directory, run => {
+      if (!correct(run, source, id, undefined, evidence)) throw Error('Repair applied. Inspect before retrying.')
+    })
+  }
+  async function repairFiles(id: string, description: string, evidence: string) {
+    bus.signal?.throwIfAborted()
+    const claim = await session(directory, run => {
+      const current = candidate(run, source, id, 'manual')
+      if (!run.approval || !current || current.blocked.some(a => a.repair)) throw Error('Repair unavailable. Inspect again.')
+      const state = snapshot(run)
+      const fix = misplaced(source, run.approval.fingerprint, state, id)
+      if (!fix || fix.description !== description || fix.evidence !== evidence) throw Error('Evidence changed. Inspect again.')
+      const attempt = current.blocked[0]
+      attempt.repair = { description, evidence, status: 'pending' }
+      return { requestId: attempt.requestId, fingerprint: run.approval.fingerprint, state }
+    })
+    let applied = false
+    try {
+      bus.signal?.throwIfAborted()
+      if (hooks?.available?.() === false) throw Error('Coordinator unavailable')
+      const result = applyRepair(source, claim.fingerprint, claim.state, id, description, evidence)
+      applied = true
+      return result
+    } finally {
+      await session(directory, run => {
+        const receipt = run.attempts.find(a => a.requestId === claim.requestId)?.repair
+        if (!receipt) throw Error('Repair receipt missing. Inspect files before retrying.')
+        receipt.status = applied ? 'applied' : 'unconfirmed'
+      })
+    }
+  }
   function intervene(packageId: string, instruction: string, repaired = false, scopeReview = false) {
     return enqueue(async () => {
       bus.signal?.throwIfAborted()
@@ -397,6 +488,12 @@ export function executionController(bus: ParentBus, directory: string, source: S
       worker = actions
       dependencies = verifier
     },
+    grant,
+    wake: () => enqueue(() => dispatch()),
+    correctAutomatic,
+    repair: (id: string, description: string, evidence: string, automatic = false) => automatic
+      ? repairFiles(id, description, evidence)
+      : enqueue(() => repairFiles(id, description, evidence)),
     correct: (packageId: string, instruction: string) => intervene(packageId, instruction),
     reviewScope: (packageId: string, instruction: string) => intervene(packageId, instruction, false, true),
     repaired: (packageId: string, evidence: string) => intervene(packageId, evidence, true),

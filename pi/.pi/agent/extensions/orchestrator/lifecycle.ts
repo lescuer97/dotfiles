@@ -117,7 +117,7 @@ export function planItem(
       if (item.phase === 'final' && row.action &&
           !['delivery', 'chat', 'nvim'].includes(row.action)) continue
       if (item.phase === 'running' && row.action === 'start') continue
-      if (item.phase === 'running' && row.action === 'resume') {
+      if (item.phase === 'running' && row.action === 'resume' && !run.capacity && !state.attempts.some(a => a.state === 'uncertain')) {
         if (!plan.packages.some(p => p.blockers.length && !state.milestones.some(m => m.packageId === p.id) && p.blockers.every(id => state.milestones.some(m => m.packageId === id)))) continue
         row.label = 'Check merges & resume'
       }

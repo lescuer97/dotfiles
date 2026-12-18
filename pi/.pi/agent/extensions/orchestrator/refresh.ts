@@ -50,7 +50,7 @@ export function background(project: Project, pool: Pool) {
         for (const [key, run] of runs) {
           if (key !== run.directory || project.location(run.source) !== key)
             throw Error('Plan membership changed. Refresh the sidebar.')
-          batch.set(key, { directory: key, plan: run.plan, started: run.started })
+          batch.set(key, { directory: key, plan: run.plan, started: run.started, capacity: pool.capacity(key) })
         }
         return request<Scan['runs']>({ type: 'inspect', runs: batch })
       })

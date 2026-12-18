@@ -17,7 +17,6 @@ import type { Pool } from './pool.ts'
 import { executionController } from './scheduler.ts'
 import { call, object, type ParentBus } from './rpc.ts'
 import { checkWorkspace, PendingMerges } from './worktrees.ts'
-import { misplaced, repair } from './repair.ts'
 import { verifyDependencies } from './dependencies.ts'
 import { reviewPaths } from './review.ts'
 
@@ -73,17 +72,25 @@ export async function open(
     on: (name, fn) => pi.events.on(name, fn),
     emit: (name, data) => pi.events.emit(name, data),
   }
+  const available = () => !stop.signal.aborted && ctx.isProjectTrusted()
   const controller = executionController(
     bus,
     directory,
     source,
     pool,
     cwd => ready.has(cwd),
-    (state, id) => {
-      stop.signal.throwIfAborted()
-      return repair(source, fingerprint, state, id)
+    {
+      correctAutomatic: (id: string): Promise<void> => review.correctAutomatic(id),
+      repair: (id: string, description: string, evidence: string): Promise<string> =>
+        workspace.repair(id, description, evidence, true),
     },
     cwd => workspace.install(cwd, 'worker'),
+    {
+      dispatch: (): Promise<string | undefined> => scheduler.dispatch(),
+      available,
+      changed,
+      failed: error => notify(String(error), 'error'),
+    },
   )
   const notify = (text: string, kind: 'info' | 'error' = 'info') => {
     if (!stop.signal.aborted) ctx.ui.notify(clean(text), kind)
@@ -110,11 +117,13 @@ export async function open(
   }
   const { broker, draft } = createBroker(orchestratorId, id => workspace.checkout(id))
   let socket: Awaited<ReturnType<typeof listenSocket>> | undefined
-  const register = services(broker, () => !stop.signal.aborted && ctx.isProjectTrusted())
+  const register = services(broker, available, directory)
+  const scheduler = register('scheduler', { dispatch: controller.grant })
   const workspace = register('workspace', {
     checkout,
     integration: () => ensureIntegration(directory, source),
     provision: controller.provision,
+    repair: controller.repair,
     install: (cwd: string, role: 'worker' | 'orchestrator', verifyOnly = false) =>
       setup(plan.cwd, cwd, role, confirm, verifyOnly),
   })
@@ -141,6 +150,7 @@ export async function open(
   const blocker = register('blocker', { resolve: controller.steerBlocked })
   const review = register('review', {
     proposal: controller.proposal, step: controller.reviewStep, scope: controller.reviewScope,
+    correctAutomatic: controller.correctAutomatic,
     correct: controller.correct, repaired: controller.repaired,
     async start(id: string, docs: boolean) {
       checkPlan()
@@ -154,11 +164,7 @@ export async function open(
     },
     async fix(id: string, description: string, evidence: string): Promise<void> {
       await execution.pause()
-      const fresh = misplaced(source, plan.fingerprint, await execution.inspect(), id)
-      if (!fresh || fresh.evidence !== evidence || fresh.description !== description)
-        throw Error('Evidence changed. Inspect again.')
-      fresh.apply()
-      await review.repaired(id, description + ' · ' + evidence)
+      await review.repaired(id, await workspace.repair(id, description, evidence))
     },
   })
   const execution = register('plan', {

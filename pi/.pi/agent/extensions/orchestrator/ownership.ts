@@ -84,26 +84,31 @@ function proof(workspace: Workspace, original: string, expected: string | undefi
     const file = inspect(w, original, expected)
     const home = process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent')
     const root = realpathSync(join(home, 'sessions'))
+    let owner: { directory: string; runId: string } | undefined
     for (const entry of readdirSync(root, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue
       const directory = join(root, entry.name)
-      for (const runId of runIds) {
+      for (const runId of new Set(runIds)) {
         if (!/^[a-f0-9-]{36}$/.test(runId)) continue
         try {
           if (!transcript(directory, runId, w.cwd, original, file)) continue
         } catch { continue }
-        return {
-          evidence: 'Worker ' + runId + ' created ' + original + ' after confirming its directory was absent.' +
-            (expected ? ' Exact duplicate of ' + expected + '.' : ''),
-          file,
-          remove(destination = expected) {
-            if (!transcript(directory, runId, w.cwd, original, file)) throw Error('Worker evidence changed')
-            const now = inspect(w, original, destination)
-            if (now.id !== file.id || (expected !== undefined && now.expectedId !== file.expectedId) || !now.bytes.equals(file.bytes)) throw Error('Outputs changed')
-            unlinkSync(join(w.cwd, original))
-          },
-        }
+        if (owner) return
+        owner = { directory, runId }
       }
+    }
+    if (!owner) return
+    const { directory, runId } = owner
+    return {
+      evidence: 'Worker ' + runId + ' created ' + original + ' after confirming its directory was absent.' +
+        (expected ? ' Exact duplicate of ' + expected + '.' : ''),
+      file,
+      remove(destination = expected) {
+        if (!transcript(directory, runId, w.cwd, original, file)) throw Error('Worker evidence changed')
+        const now = inspect(w, original, destination)
+        if (now.id !== file.id || (expected !== undefined && now.expectedId !== file.expectedId) || !now.bytes.equals(file.bytes)) throw Error('Outputs changed')
+        unlinkSync(join(w.cwd, original))
+      },
     }
   } catch { /* Missing workspace or artifact evidence is never permission to remove a file. */ }
   return undefined

@@ -29,6 +29,7 @@ export type Attempt = {
   stage?: Stage; round?: number; digest?: string
   check: string; state: 'reserved' | 'running' | 'uncertain' | 'needs-check' | 'implemented' | 'verified' | 'blocked' | 'skipped'
   need?: 'dependencies' | 'network'
+  repair?: { description: string; evidence: string; status: 'pending' | 'applied' | 'unconfirmed' }
   resolveInputs?: string
   resolvesRequestId?: string
   steering?: string

@@ -37,3 +37,31 @@ test('two pending reviews share a single plan chat and expose package actions di
   for (const id of ['WP1', 'WP2']) for (const mode of ['draft', 'milestone'])
     assert.ok(reviews.some(r => r.action === mode + ' ' + id && r.level === 2))
 })
+
+test('a started plan with zero attempts offers a manual retry only after exhaustion', async t => {
+  const { testCheckout } = await import('./test-fixture.ts')
+  const { writeFileSync } = await import('node:fs')
+  const { join } = await import('node:path')
+  const { reviewPlan } = await import('./binding.ts')
+  const { planItem } = await import('./lifecycle.ts')
+  const { cwd, temp } = testCheckout(t)
+  const directory = join(temp, 'run')
+  const source = { cwd, path: 'example.md' }
+  const markdown = '## WP1 — Example\n- [ ] T1 — Task\n  - Done when: ready'
+  writeFileSync(join(cwd, source.path), markdown)
+  const plan = reviewPlan(source)
+  const state: Parameters<typeof phaseFor>[1] = {
+    paused: false, milestones: [], retries: [], corrections: [], attempts: [], reviews: [],
+    workspaces: [{ packageId: 'WP1', branch: 'WP1', cwd, base: plan.head, gitDir: cwd }],
+  }
+  const rows = (capacity?: 'waiting' | 'exhausted') =>
+    planItem(directory, source, 'Example', markdown, { directory, plan, started: true, state, capacity }).rows
+  assert.ok(rows('waiting').some(r => r.label === 'Waiting for capacity'))
+  assert.ok(!rows('waiting').some(r => r.action === 'resume'))
+  assert.equal(rows('exhausted').find(r => r.action === 'resume')?.label, 'Retry dispatch')
+  assert.ok(!rows().some(r => r.label === 'Waiting for capacity'))
+  state.attempts.push({ requestId: 'r', packageId: 'WP1', task: 'T1', agent: 'worker', state: 'uncertain', check: 'ready' })
+  assert.equal(rows().find(r => r.action === 'resume')?.label, 'Resume')
+  state.paused = true
+  assert.equal(rows('exhausted').find(r => r.action === 'resume')?.label, 'Resume')
+})
