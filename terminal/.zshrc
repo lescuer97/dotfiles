@@ -56,6 +56,33 @@ alias audio-fix="systemctl --user restart pipewire.service"
 alias fix-screen="xrandr --output Virtual-1 --mode 1920x1080"
 alias 1440-screen="xrandr --output Virtual-1 --mode 2560x1440_142.00"
 
+numes() {
+    if [[ ${1-} == run && ${2-} == pi ]]; then
+        local arg provider model use_defaults=1
+        for arg in "$@"; do
+            case "$arg" in
+                --) break ;;
+                --agent-dir|--agent-dir=*)
+                    command numes "$@"
+                    return $?
+                    ;;
+                --provider|--provider=*|--model|--model=*) use_defaults=0 ;;
+            esac
+        done
+        shift 2
+        if [[ $use_defaults == 1 ]] &&
+            { IFS= read -r -d '' provider && IFS= read -r -d '' model; } < <(
+                command jq -s --raw-output0 '
+                    select(length == 1) | .[0] | [.defaultProvider, .defaultModel]
+                    | select(all(.[]; type == "string" and length > 0)) | .[]
+                ' "$HOME/.pi/agent/settings.json" 2>/dev/null
+            ); then
+            set -- --provider "$provider" --model "$model" "$@"
+        fi
+        set -- run pi --agent-dir "$HOME/.pi/agent" "$@"
+    fi
+    command numes "$@"
+}
 
 # pnpm
 export PNPM_HOME="/home/leo/.local/share/pnpm"
