@@ -40,6 +40,16 @@ Cancelling an old run, deleting a plan and rejecting a delivery require confirma
 6. **Needs Review** lists packages awaiting approval across running and paused plans. Open **Commit plan & draft** to see how the scout applied the incremental-commits skill. Each file belongs to one commit. A cohesive one-file change stays together. **Approve & integrate** immediately creates those local commits from the reviewed snapshot. Independent tasks may continue. Dependent work starts automatically if execution is running. Nothing is published by this action.
 7. Open **Final Review → Final delivery** to inspect the combined diff. **Request changes** adds a linked follow-up package. Review the revision and choose **Resume** to run it. **Accept** creates a local `codex/final-<plan-id>` branch with the package commits in approval order. It drops internal merge commits and verifies the tree after each package. No existing branch or original checkout is advanced. **Reject** asks for confirmation before discarding the run without merging. Both decisions archive the plan and remove clean temporary checkouts. A worktree with ignored files stays on disk with its branch and is listed in the archive. Other unexpected files or edits stop cleanup. If interrupted, use **Resume accept** or **Resume reject** to finish the recorded decision. Nothing is pushed.
 
+## Reviewing with Neovim
+
+Start Pi inside tmux with `nvim` on PATH and this repository's Neovim configuration active. Choose **Open Neovim · integration** for general feedback, **Open Neovim** under a package for scoped feedback, or **View diff** → a file → **Open Neovim**. Each window starts in the selected checkout with `nvim -R`. This opens files read-only by default and leaves workers running. Use **Pause & open in editor** to edit.
+
+1. Check the connection with `:OrchestratorStatus`.
+2. Select characters or whole lines and press **Space o c** or run `:OrchestratorComment` on the selection. Type a comment. Enter appends it to the draft and Escape cancels. If acknowledgement is lost, check the draft before retrying.
+3. Return to **Chat with orchestrator** in the owning Pi dashboard. General and package comments appear together with the file, range and selected text. Edit the draft and press Enter to submit once. Escape keeps the draft until the run closes.
+
+The launcher passes `PI_ORCHESTRATOR_ID` and `PI_ORCHESTRATOR_SOCKET` to the editor process and sets `PI_WORK_PACKAGE_ID` for package windows only. Reopen Neovim from the dashboard after a coordinator restart.
+
 ## GitHub draft pull requests
 
 Pi checks GitHub access in the background. It uses the authenticated GitHub CLI (`gh`) and a readable GitHub.com remote with write access. Fetch and push must point to the same repository. Pi prefers `origin` and otherwise uses a single unambiguous remote. Choose **Refresh** after changing access. Local review and delivery work without GitHub.

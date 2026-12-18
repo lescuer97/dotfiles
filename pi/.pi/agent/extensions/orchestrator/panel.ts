@@ -234,7 +234,7 @@ async function diff(ctx: Context, run: Run, id: string) {
   for (;;) {
     checkWorkspace(plan.cwd, tree)
     const rows = changes(tree)
-    for (const row of rows.slice(1)) row.action = 'review-file ' + row.id
+    for (const row of rows.slice(1)) row.action ??= 'review-file ' + row.id
     if (comments.length)
       rows.push({ id: 'send', action: 'send', label: 'Request changes · ' + comments.length, details: comments })
     const { action, screen } = await show(ctx, rows, prefs)
@@ -255,27 +255,33 @@ async function diff(ctx: Context, run: Run, id: string) {
     }
     const row = rows.find((r) => r.action === action)!
     const path = row.details[0]
-    const file = changes(tree).find((r) => r.id === row.id)?.action
+    const file = action.startsWith('file ') ? action.slice(5) : undefined
     const choice = await ctx.ui.select(clean(path), [
+      ...(file && checkoutTools.has('nvim') ? ['Open Neovim'] : []),
       ...(file ? ['Pause & open in editor'] : []),
       'Comment on lines',
     ])
-    if (choice === 'Pause & open in editor' && file) {
-      await controller.pause()
-      if ((await controller.inspect()).attempts.some((a) => a.packageId === id && active(a))) {
-        throw Error('Package still has an active specialist. Wait for it to finish before editing.')
-      }
-      screen.stop()
-      try {
-        await editFile(tree.cwd, file.slice(5))
-      } finally {
-        screen.start()
-        screen.requestRender(true)
-      }
-    }
     if (choice === 'Comment on lines') {
       const note = await ctx.ui.input('Line range and feedback', '12–18  Preserve existing sessions')
       if (note?.trim()) comments.push(path + ' · ' + note)
+    }
+    if (!file || (choice !== 'Open Neovim' && choice !== 'Pause & open in editor')) continue
+    const cwd = await run.checkout(id)
+    if (cwd !== tree.cwd || !changes(tree).some(r => r.action === action))
+      throw Error('File or checkout changed. Reopen the diff.')
+    if (choice === 'Open Neovim') {
+      await openNeovim(cwd, run, id, file)
+      continue
+    }
+    await controller.pause()
+    if ((await controller.inspect()).attempts.some(a => a.packageId === id && active(a)))
+      throw Error('Package still has an active specialist. Wait for it to finish before editing.')
+    screen.stop()
+    try {
+      await editFile(cwd, file)
+    } finally {
+      screen.start()
+      screen.requestRender(true)
     }
   }
 }
