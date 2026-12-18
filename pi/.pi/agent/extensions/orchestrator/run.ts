@@ -3,6 +3,7 @@ import { openNeovim } from './tmux.ts'
 import { messageRun } from './panel.ts'
 import { monitor } from './health.ts'
 import { activityDigest, inspectAgent } from './inspector.ts'
+import { chatSkills } from './chat-skills.ts'
 import { record, steer } from './chat.ts'
 import { stopAgents } from './cancel.ts'
 import { verifyMerges } from './pull-requests.ts'
@@ -23,7 +24,7 @@ import { verifyDependencies } from './dependencies.ts'
 import { reviewPaths } from './review.ts'
 
 export async function open(
-  pi: Pick<Host, 'events'>,
+  pi: Pick<Host, 'events' | 'getCommands'>,
   ctx: Context,
   source: Source,
   directory: string,
@@ -220,7 +221,7 @@ export async function open(
   })
   const chat = register('chat', {
     send: (text: string, id?: string, observer = false): Promise<string> =>
-      messageRun({ directory, plan, execution, worker, blocker }, text, id, observer ? undefined : ctx),
+      messageRun({ directory, plan, execution, worker, blocker }, text, id, observer ? undefined : ctx, chatSkills(pi)),
   })
   const editor = register('editor', {
     async open(id?: string) {

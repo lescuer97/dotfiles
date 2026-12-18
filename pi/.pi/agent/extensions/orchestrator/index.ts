@@ -20,6 +20,7 @@ import { connect } from './driver.ts'
 import { editDraft, editPlan } from './edit.ts'
 import { configure, slotLimit } from './environment.ts'
 import { clean, type Context, type Host } from './host.ts'
+import { chatSkills } from './chat-skills.ts'
 import { ask } from './chat.ts'
 import { conversationPane, perform, show, type Preferences, type Run } from './panel.ts'
 import { Pool } from './pool.ts'
@@ -317,7 +318,7 @@ function coordinator(pi: Host, host: Context) {
   function askDraft(key: string, text: string) {
     const source = draftAt(key)
     if (!source || existsSync(join(key, 'archived.json'))) throw Error('Draft unavailable')
-    return ask(key, source.cwd, reviewPlan(source), text)
+    return ask(key, source.cwd, reviewPlan(source), text, undefined, undefined, chatSkills(pi))
   }
   async function dispatch(action: string, key: string): Promise<void | boolean> {
     if (action === 'takeover') return !driver.owner

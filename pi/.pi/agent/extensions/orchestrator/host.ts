@@ -23,6 +23,7 @@ export type Context = {
 }
 export type Handler = (args: string, ctx: Context) => Promise<void>
 export type Host = {
+  getCommands?(): { name: string; description?: string; source: string; sourceInfo?: { path?: string } }[]
   events: ParentBus
   registerCommand(name: string, command: { description: string; handler: Handler }): void
   registerShortcut(key: string, options: { description: string; handler: (ctx: Context) => Promise<void> }): void

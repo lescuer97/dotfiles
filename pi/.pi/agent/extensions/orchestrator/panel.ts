@@ -145,7 +145,7 @@ export function rowsFor({ plan, directory, started, state, capacity }: RunPrevie
 }
 
 export async function messageRun(run: Pick<Run, 'execution' | 'worker' | 'blocker' | 'directory' | 'plan'>,
-  message: string, id?: string, ctx?: Context): Promise<string> {
+  message: string, id?: string, ctx?: Context, skills: import('./chat-skills.ts').ChatSkill[] = []): Promise<string> {
   const state = await run.execution.inspect()
   const acquire = !!ctx && requestsDependencies(message)
   const packages: string[] = message.toUpperCase().match(/\bWP[1-9]\d*\b/g) ?? []
@@ -180,6 +180,9 @@ export async function messageRun(run: Pick<Run, 'execution' | 'worker' | 'blocke
       acquire, task: target.task, agent: target.agent,
       async apply(decision, explanation) {
         let retainException = false
+        if (target.agent !== 'debug' && 'instructions' in decision && message.trimStart().startsWith('/skill:') &&
+            !await ctx.ui.confirm('Retry ' + target.task + ' with this guidance?', clean(decision.instructions)))
+          return 'The task remains blocked.'
         if (target.agent === 'debug' && 'instructions' in decision) {
           const details = [target.check, '', decision.instructions, '',
             'Keeping an exception changes verification scope for this task, including regression checks and review. It grants no permissions. Revise the task to reset it.']
@@ -230,6 +233,7 @@ export async function messageRun(run: Pick<Run, 'execution' | 'worker' | 'blocke
       }
       return receipts.join('\n')
     } : undefined,
+    skills,
   )
 }
 
