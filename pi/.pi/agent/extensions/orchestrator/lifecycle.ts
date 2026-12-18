@@ -114,7 +114,7 @@ export function planItem(
     if (item.phase !== 'final') remove(true)
     for (const row of rowsFor(run)) {
       if (item.phase === 'final' && row.action &&
-          !['delivery', 'chat', 'lazygit'].includes(row.action)) continue
+          !['delivery', 'chat', 'lazygit', 'nvim'].includes(row.action)) continue
       if (item.phase === 'running' && ['start', 'resume'].includes(row.action ?? '')) continue
       nested(row)
       const blocker = item.attention.find((r) => r.action === 'resolve ' + row.id)

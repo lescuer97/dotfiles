@@ -76,7 +76,7 @@ export async function open(
       .catch((error) => notify(String(error), 'error'))
   }
   const orchestratorId = randomUUID()
-  const { broker, draft } = createBroker(orchestratorId, async packageId => {
+  async function checkout(packageId?: string) {
     const state = await controller.inspect()
     if (packageId === undefined) {
       const main = integration(directory, plan, integrationBase(plan, state.milestones))
@@ -87,7 +87,8 @@ export async function open(
     if (!tree || !plan.packages.some(p => p.id === packageId)) throw Error('Unknown package checkout')
     checkWorkspace(plan.cwd, tree)
     return tree.cwd
-  })
+  }
+  const { broker, draft } = createBroker(orchestratorId, checkout)
   let socket: Awaited<ReturnType<typeof listenSocket>> | undefined
   const off: Array<() => void> = []
   async function detach() {
@@ -152,6 +153,7 @@ export async function open(
   }
   return {
     orchestratorId,
+    checkout,
     broker,
     draft,
     socketPath: socket.path,

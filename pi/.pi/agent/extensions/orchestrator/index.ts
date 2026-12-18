@@ -1,4 +1,4 @@
-import { canOpenLazygit } from './lazygit.ts'
+import { checkoutTools } from './tmux.ts'
 import { createHash } from 'node:crypto'
 import { retire } from './retire.ts'
 import { githubAccess, type GitHubAccess } from './github-access.ts'
@@ -382,7 +382,7 @@ function coordinator(pi: Host, host: Context) {
             ['Commit plan & draft', 'draft'],
             ['Approve & integrate', 'milestone'],
           ])
-          if (canOpenLazygit) options.set('Open Lazygit', 'lazygit')
+          for (const [tool, label] of checkoutTools) options.set(label, tool)
           const choice = await ctx.ui.select(
             clean(current.plan.path + ' · ' + id + '\nApprove & integrate immediately commits locally and continues eligible work. No push.'),
             [...options.keys()],

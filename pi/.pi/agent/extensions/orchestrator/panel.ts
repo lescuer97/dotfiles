@@ -1,6 +1,6 @@
 import { editChat } from './dashboard.ts'
 import { requestsDependencies } from './dependencies.ts'
-import { canOpenLazygit, openLazygit } from './lazygit.ts'
+import { checkoutTools, openLazygit, openNeovim } from './tmux.ts'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { TUI } from '@earendil-works/pi-tui'
@@ -117,8 +117,10 @@ export function rowsFor({ plan, directory, started, state }: RunPreview) {
       details: ['Describe a revision in chat and inspect the proposed README.'],
     },
   ]
-  if (canOpenLazygit && location !== plan.cwd && existsSync(location))
-    rows.push({ id: 'lazygit', action: 'lazygit', label: 'Open Lazygit · integration', details: [location] })
+  if (location !== plan.cwd && existsSync(location)) {
+    for (const [action, label] of checkoutTools)
+      rows.push({ id: action, action, label: label + ' · integration', details: [location] })
+  }
   if (!state.workspaces.length)
     rows.push({
       id: 'start',
@@ -132,9 +134,11 @@ export function rowsFor({ plan, directory, started, state }: RunPreview) {
     const attempt = state.attempts.find((a) => a.requestId === row.id)
     if (attempt?.runId && !row.action) row.action = 'activity ' + attempt.runId
     rows.push(row)
-    if (canOpenLazygit && row.action?.startsWith('diff ')) {
-      const action = 'lazygit ' + row.action.slice(5)
-      rows.push({ ...row, id: action, action, label: 'Open Lazygit' })
+    if (row.action?.startsWith('diff ')) {
+      for (const [tool, label] of checkoutTools) {
+        const action = tool + ' ' + row.action.slice(5)
+        rows.push({ ...row, id: action, action, label })
+      }
     }
     if (state.milestones.some((m) => m.packageId === row.id)) {
       rows.push({
@@ -357,11 +361,13 @@ async function resolveBlock(ctx: Context, run: Run, id: string) {
   rows.push(
     { id: 'plan', label: 'Edit plan', action: 'edit', details: finding.details },
   )
-  if (canOpenLazygit && state.workspaces.some(w => w.packageId === id))
-    rows.push({ id: 'lazygit', action: 'lazygit', label: 'Open Lazygit', details: finding.details })
+  if (state.workspaces.some(w => w.packageId === id)) {
+    for (const [action, label] of checkoutTools)
+      rows.push({ id: action, action, label, details: finding.details })
+  }
   const { action } = await show(ctx, rows, {})
   if (!action) return
-  if (action === 'lazygit') return perform(ctx, run, 'lazygit ' + id)
+  if (checkoutTools.has(action)) return perform(ctx, run, action + ' ' + id)
   if (action === 'diff') return diff(ctx, run, id)
   if (action === 'chat' || action.startsWith('chat ')) return promptMessage(ctx, run, action)
   const [mode, requestId] = action.split(' ')
@@ -414,17 +420,8 @@ async function promptMessage(ctx: Context, run: Run, action: string, draft?: Run
 
 export async function perform(ctx: Context, run: Run, action: string): Promise<void> {
   const [mode, id] = action.split(' ')
-  if (mode === 'lazygit') {
-    if (!id) {
-      const target = integration(run.directory, run.plan)
-      if (!target) throw Error('Missing integration checkout')
-      return openLazygit(target.cwd)
-    }
-    const tree = (await run.controller.inspect()).workspaces.find(w => w.packageId === id)
-    if (!tree) throw Error('Missing package checkout')
-    checkWorkspace(run.plan.cwd, tree)
-    return openLazygit(tree.cwd)
-  }
+  if (mode === 'lazygit') return openLazygit(await run.checkout(id))
+  if (mode === 'nvim') return openNeovim(await run.checkout(id), run, id)
   if (mode === 'draft') {
     const { draft, groups } = await run.controller.proposal(id)
     await show(ctx, [
