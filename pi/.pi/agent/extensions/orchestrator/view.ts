@@ -39,10 +39,10 @@ export function planRows(plan: ReturnType<typeof reviewPlan>, state: Awaited<Ret
     const uncertain = attempts.find(a => a.state === 'uncertain')
     const blocked = pkg.tasks.some(t => latest.get(t.id)?.state === 'blocked') ||
       attempts.some(a => a.stage && a.round === review?.round && a.state === 'blocked')
-    const status = milestone ? 'Integrated' : waiting.length ? 'Waiting for ' + waiting.join(', ') :
-      review?.stale ? 'Review outdated' : review?.drafted ? 'Awaiting approval' : blocked ? 'Blocked' :
+    const status = milestone ? milestone.noChange ? 'Accepted without changes' : 'Integrated' : waiting.length ? 'Waiting for ' + waiting.join(', ') :
+      review?.stale ? 'Review outdated' : review?.drafted || review?.noChange ? 'Awaiting approval' : blocked ? 'Blocked' :
       uncertain ? 'Launch unconfirmed · ' + (uncertain.stage ?? uncertain.task) : live ? 'Active' : complete ? 'Ready for review' : tree ? 'Provisioned' : pkg.blockers.length ? 'Waiting for final branch · ' + pkg.blockers.join(', ') + ' · Check merges & resume' : 'Waiting for setup'
-    const attention = uncertain || blocked || review?.stale || review?.drafted
+    const attention = uncertain || blocked || review?.stale || review?.drafted || review?.noChange
     const icon = milestone ? '✓' : attention ? '!' : live ? '●' : '○'
     rows.push({
       id, label: icon + ' ' + id + ' ' + pkg.title, tone: milestone ? 'good' : attention ? 'warn' : live ? 'accent' : undefined,
@@ -73,12 +73,17 @@ export function planRows(plan: ReturnType<typeof reviewPlan>, state: Awaited<Ret
     if (canOpenNeovim) control('Open Neovim', 'nvim ' + id, tree.cwd + '\nNeovim on the left, Lazygit on the right.', 1)
     if (complete && !live && !state.paused && (review?.round ?? 0) < 3) {
       const checks = 'Run simplification, checks, independent reviews, security and commit drafting in ' + tree.cwd
-      control(review ? 'Review again' : 'Run reviews', 'review ' + id, checks, 1)
+      control(review ? 'Review again' : 'Run reviews', 'review ' + id,
+        checks + '\nWith no changes, inspect verified outcomes instead; no commits will be drafted.', 1)
       control('Review with API docs', 'review ' + id + ' docs', checks + '\nAlso document changed public APIs before verification.', 1)
     }
     if (review?.drafted && !review.stale) {
       control('Commit plan & draft', 'draft ' + id, 'Inspect the proposed commits and description.', 1)
       control('Approve & integrate', 'milestone ' + id, 'Commit the reviewed snapshot locally and integrate it. Active plans continue eligible work. No push.', 1)
+    }
+    if (review?.noChange && !review.stale) {
+      control('Verification evidence', 'draft ' + id, 'Inspect all independent checks at the pinned base.', 1)
+      control('Approve without changes', 'milestone ' + id + ' clean', 'Accept the verified outcome without creating a commit, branch or PR. Local setup is not transferred.', 1)
     }
   }
   return rows

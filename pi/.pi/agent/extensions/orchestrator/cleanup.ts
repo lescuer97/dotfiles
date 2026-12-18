@@ -7,7 +7,7 @@ import { active, git, reviewPlan, type Source, type Workspace } from './binding.
 import { clean, type Context } from './host.ts'
 import { integration } from './integration.ts'
 import type { inspectExecution } from './scheduler.ts'
-import { checkWorkspace } from './worktrees.ts'
+import { checkWorkspace, pinnedClean } from './worktrees.ts'
 
 type State = Awaited<ReturnType<typeof inspectExecution>>
 
@@ -87,7 +87,7 @@ export async function finishLocal(source: Source, directory: string, state: Stat
   if (!prefix || !/^orchestrator\/[a-f0-9]{16}$/.test(prefix) || plan.head !== state.milestones[0].target)
     throw Error('Expected the original reviewed integration checkout')
   const accept = mode === 'accept'
-  const final = finalBranch(fingerprint)
+  const final = state.milestones.some(m => !m.noChange) ? finalBranch(fingerprint) : undefined
   const listed = (branch: string) => git(cwd, 'branch', '--list', branch)
   const kept: string[] = []
   const removals = new Map<string, string>()
@@ -98,6 +98,13 @@ export async function finishLocal(source: Source, directory: string, state: Stat
   function verify(w: Workspace) {
     const m = state.milestones.find(item => item.packageId === w.packageId)
     if (!m || dirname(w.cwd) !== root || !w.branch.startsWith(prefix + '/wp') || !/^wp[0-9]+-[a-z0-9-]+$/.test(w.branch.slice(prefix.length + 1))) throw Error('Not an owned package checkout')
+    if (m.noChange) {
+      if (m.commitCount !== 0 || m.noChange.base !== w.base || git(cwd, 'merge-base', w.base, m.tip) !== w.base ||
+          (existsSync(w.cwd) ? !pinnedClean(cwd, w) || existsSync(join(w.gitDir, 'locked')) : !pending))
+        throw Error('No-change package checkout moved, dirty or locked')
+      inspect(w.cwd, w.branch, w.base)
+      return w.base
+    }
     const parents = git(cwd, 'show', '-s', '--format=%P', m.tip).split(' ')
     const commit = parents.length === 2 ? parents[1] : m.tip
     const count = m.commitCount
@@ -116,18 +123,25 @@ export async function finishLocal(source: Source, directory: string, state: Stat
     kept.length = 0
     removals.clear()
     if (reviewPlan(source).fingerprint !== fingerprint) throw Error('Source changed')
-    if (accept && !pending && listed(final)) throw Error('Final branch already exists. No branches replaced.')
+    if (accept && final && !pending && listed(final)) throw Error('Final branch already exists. No branches replaced.')
     if (existsSync(main)) {
       if (integration(directory, plan, tip)?.prefix !== prefix ||
           existsSync(join(git(main, 'rev-parse', '--absolute-git-dir'), 'locked')) || git(main, 'status', '--porcelain'))
         throw Error('Integration checkout dirty or locked')
     } else if (!pending) throw Error('Missing integration checkout')
     inspect(main, prefix + '/main', tip!)
+    let previous = plan.head
     for (const m of state.milestones) {
-      if (!/^orchestrator\/[a-f0-9]{12}\/WP[0-9]+$/.test(m.branch) || !m.branch.endsWith('/' + m.packageId) || !/^[a-f0-9]{40,64}$/.test(m.tip) ||
+      if (m.noChange) {
+        if (m.branch || m.commitCount !== 0 || m.tip !== previous || m.target !== plan.head)
+          throw Error('No-change milestone moved')
+        continue
+      }
+      if (!m.branch || !/^orchestrator\/[a-f0-9]{12}\/WP[0-9]+$/.test(m.branch) || !m.branch.endsWith('/' + m.packageId) || !/^[a-f0-9]{40,64}$/.test(m.tip) ||
           git(cwd, 'merge-base', m.tip, tip!) !== m.tip || ((!pending || listed(m.branch)) &&
             git(cwd, 'rev-parse', 'refs/heads/' + m.branch) !== m.tip)) throw Error('Milestone moved')
       removals.set(m.branch, m.tip)
+      previous = m.tip
     }
     const commits = state.workspaces.map(verify)
     const owned = new Map(state.workspaces.map(w => [w.branch, w.cwd]))
@@ -179,11 +193,11 @@ export async function finishLocal(source: Source, directory: string, state: Stat
   if (present) {
     if (git(cwd, 'for-each-ref', '--format=%(worktreepath)', ...refs).trim()) throw Error('Branch in use')
     const commands = [...removals].map(([branch, oid]) => 'delete refs/heads/' + branch + ' ' + oid)
-    if (delivery) commands.push('create refs/heads/' + final + ' ' + delivery.packages.at(-1)!.tip)
+    if (delivery && final) commands.push('create refs/heads/' + final + ' ' + delivery.packages.at(-1)!.tip)
     execFileSync('git', ['update-ref', '--no-deref', '--stdin'], {cwd, input:commands.join('\n') + '\n', stdio:'pipe'})
   }
   if (delivery) {
-    if (git(cwd, 'rev-parse', 'refs/heads/' + final) !== delivery.packages.at(-1)!.tip) throw Error('Final branch moved')
+    if (final && git(cwd, 'rev-parse', 'refs/heads/' + final) !== delivery.packages.at(-1)!.tip) throw Error('Final branch moved')
     const receipt = join(directory, 'accepted.json')
     if (!existsSync(receipt)) publishReceipt(receipt, delivery)
     else if (readFileSync(receipt, 'utf8') !== JSON.stringify(delivery)) throw Error('Delivery receipt changed')

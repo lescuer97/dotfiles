@@ -12,7 +12,7 @@ import { createBroker, services } from './broker.ts'
 import { gateway } from './gateway.ts'
 import { listenSocket } from './socket.ts'
 import { randomUUID } from 'node:crypto'
-import { active, bindPlan, integrationBase, reviewPlan, type Source, type Milestone } from './binding.ts'
+import { active, bindPlan, integrationBase, mergePrerequisites, reviewPlan, type Source, type Milestone } from './binding.ts'
 import { clean, type Host, type Context } from './host.ts'
 import { ensureIntegration, integration } from './integration.ts'
 import { setup } from './environment.ts'
@@ -47,7 +47,7 @@ export async function open(
     for (const pkg of plan.packages) {
       if (ids && !ids.includes(pkg.id)) continue
       if (integrated.has(pkg.id) || !pkg.blockers.every(id => integrated.has(id))) continue
-      if (pkg.blockers.length) {
+      if (mergePrerequisites(plan, state.milestones, pkg.blockers).length) {
         merged ??= await github.verifyMerges(state.milestones).then(result => result.merged).catch(error => {
           notify(String(error), 'error')
           return new Set<string>()
@@ -108,7 +108,9 @@ export async function open(
       invalidate: gate.clear,
       eligible: (tree, state) => {
         const pkg = plan.packages.find(p => p.id === tree.packageId)
-        return !!pkg && gate.eligible(tree, state.milestones, pkg.blockers, fingerprint)
+        if (!pkg) return false
+        const remote = mergePrerequisites(plan, state.milestones, pkg.blockers)
+        return !remote.length || gate.eligible(tree, state.milestones, remote, fingerprint)
       },
       changed,
       failed: error => notify(String(error), 'error'),
@@ -275,11 +277,17 @@ export async function open(
   function checkPlan() {
     if (reviewPlan(source).fingerprint !== fingerprint) throw Error('Checkout or plan changed; reconcile first')
   }
-  async function integrate(id: string): Promise<void> {
+  async function integrate(id: string, noChange = false): Promise<void> {
     checkPlan()
     const proposal = await review.proposal(id)
+    if ((proposal.kind === 'no-change') !== noChange) throw Error('Review changed; refresh before approving')
+    if (proposal.kind === 'no-change') {
+      if (!await confirm(`Approve ${id} without changes?`, proposal.draft.description)) return
+      if (!available()) throw Error('Coordinator unavailable')
+    }
     const tip = await controller.integrate(proposal)
-    notify(`Integrated ${id} at ${tip} on ${proposal.branch}.`)
+    notify(proposal.kind === 'no-change' ? `Accepted ${id} without changes; integration remains at ${tip}.`
+      : `Integrated ${id} at ${tip} on ${proposal.branch}.`)
     if (!(await execution.inspect()).paused) {
       await prepare(plan.packages.filter(p => p.blockers.includes(id)).map(p => p.id))
       await controller.start()

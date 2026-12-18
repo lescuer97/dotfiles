@@ -172,7 +172,7 @@ export async function messageRun(run: Pick<Run, 'execution' | 'worker' | 'blocke
       projectFiles: tree && ['package-lock.json','pnpm-lock.yaml','yarn.lock','bun.lock','uv.lock','Cargo.lock','go.mod']
         .filter(name => existsSync(join(tree.cwd, name))),
       reviews: state.reviews,
-      milestones: state.milestones,
+      milestones: state.milestones?.map(({ noChange, ...m }) => ({ ...m, ...(noChange && { verifiedBase: noChange.base }) })),
       paused: state.paused,
     },
     message,
@@ -399,14 +399,14 @@ export async function perform(ctx: Context, run: Run, action: string): Promise<v
   }
   if (mode === 'nvim') return run.editor.open(id)
   if (mode === 'draft') {
-    const { draft, groups } = await run.review.proposal(id)
+    const { draft, groups, kind } = await run.review.proposal(id)
     await show(ctx, [
       ...groups.map(({ title, paths }, i) => ({
         id: 'commit-' + i,
         label: clean((i + 1) + '. ' + title),
         details: [id + ' · Commit ' + (i + 1) + ' of ' + groups.length, clean(title), ...paths.map(path => clean(path))],
       })),
-      { id: 'description', label: 'Description & checks', details: [draft.description] },
+      { id: 'description', label: kind === 'no-change' ? 'Verified without changes' : 'Description & checks', details: [draft.description] },
       { id: 'back', label: 'Back to plan', action: 'back', details: ['Return without committing.'] },
     ], {})
     return
@@ -447,7 +447,7 @@ export async function perform(ctx: Context, run: Run, action: string): Promise<v
   if (mode === 'edit' || mode === 'reconcile' || mode === 'propose' || mode === 'followup')
     return run.execution.edit(mode, id)
   if (mode === 'start' || mode === 'resume' || mode === 'pause') return run.execution[mode]()
-  if (mode === 'milestone') return run.execution.integrate(id)
+  if (mode === 'milestone') return run.execution.integrate(id, flag === 'clean')
   if (mode === 'review') return run.review.start(id, flag === 'docs')
   throw Error('Unknown dashboard action')
 }

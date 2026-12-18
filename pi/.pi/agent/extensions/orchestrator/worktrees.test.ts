@@ -2,14 +2,15 @@ import assert from 'node:assert/strict'
 import { testCheckout } from './test-fixture.ts'
 import { revise } from './revisions.ts'
 import { ensureIntegration } from './integration.ts'
-import { readFileSync, writeFileSync, renameSync, symlinkSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync, renameSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { bindPlan, git, reviewPlan } from './binding.ts'
 import { provisionWorkspace } from './worktrees.ts'
 import { exerciseScheduler } from './scheduler-trial.ts'
 import { executionController, inspectExecution } from './scheduler.ts'
-import { verifyMerges } from './pull-requests.ts'
+import { accepted, publishingRows, verifyMerges } from './pull-requests.ts'
+import { finishLocal } from './cleanup.ts'
 import { mergeGate } from './merge-gate.ts'
 import { Pool } from './pool.ts'
 import { messageRun, type Run } from './panel.ts'
@@ -99,7 +100,10 @@ Never publish.`)
       pending.push(...await c.completed({ ...event, runId, review: { digest, passed: true, complete: true, evidence: 'checked', draft } }))
     }
     const p = await c.proposal(pkg)
-    if (pkg === 'WP1') await assert.rejects(c.integrate({ ...p, tree: 'changed' }), /approve again/)
+    if (pkg === 'WP1') {
+      assert.equal(p.kind, 'changes')
+      await assert.rejects(c.integrate({ ...p, tree: 'changed' }), /approve again/)
+    }
     return c.integrate(p)
   }
   const early = await open('WP2')
@@ -226,6 +230,119 @@ test('prerequisite work requires an approved milestone even with a clean branch'
   await assert.rejects(open('WP2'), /Waiting for WP1/)
   await open('WP1')
   await assert.rejects(open('WP2'), /Waiting for WP1/)
+})
+
+test('clean completion requires independent checks and approval, unblocks same-tip dependencies and archives without a branch', async t => {
+  const { directory, source, cwd, base, main, open } = await fixture(t, false, `## WP1 — Existing input
+- [ ] T1 — Verify original
+  - Done when: Original exists
+## WP2 — Existing behavior
+- [ ] T2 — Verify behavior
+  - Blocked by: T1
+  - Done when: Behavior works
+## WP3 — Existing consumer
+- [ ] T3 — Verify consumer
+  - Blocked by: T2
+  - Done when: Consumer works`)
+  git(cwd, 'remote', 'set-url', 'origin', 'git@github.com:team/demo.git')
+  const trial = trialBus()
+  trial.observed = true
+  const c = executionController(trial.bus, directory, source)
+  async function report(body: object) {
+    const { runId, toolCallId, agent } = trial.calls.at(-1)!
+    assert.equal(await c.native(runId, { runId, toolCallId, mode: 'single', success: true, state: 'complete',
+      results: [{ agent, success: true, output: JSON.stringify(body) }] }), true)
+  }
+  const plan = reviewPlan(source)
+  for (const [i, pkg] of plan.packages.entries()) {
+    const tree = await open(pkg.id)
+    if (i) {
+      assert.equal(existsSync(join(tree.cwd, 'local-cache')), false)
+      assert.equal((await c.start()).length, 1)
+      assert.match(trial.calls.at(-1)!.task, /local setup and ignored files were not transferred/)
+    } else {
+      writeFileSync(join(cwd, '.git', 'info', 'exclude'), 'local-cache\n')
+      writeFileSync(join(tree.cwd, 'local-cache'), 'not a deliverable')
+      await c.start()
+    }
+    assert.match(trial.calls.at(-1)!.task, /Verify the requested outcome before editing/)
+    await report({ implemented: true, summary: 'Outcome already holds, no edits' })
+    await assert.rejects(c.review(pkg.id, [], false), /not idle/)
+    assert.equal(trial.calls.at(-1)!.agent, 'debug')
+    await report({ check: pkg.tasks[0].doneWhen, passed: true, evidence: 'Existing fixture: exit 0 and expected output' })
+    await assert.rejects(c.proposal(pkg.id), /No approved/)
+    const count = trial.calls.length
+    assert.deepEqual(await c.review(pkg.id, [], false), [])
+    const p = await c.proposal(pkg.id)
+    assert.equal(p.kind, 'no-change')
+    assert.match(p.draft.description, /Existing fixture: exit 0/)
+    assert.deepEqual(p.groups, [])
+    if (!i) {
+      await assert.rejects(open('WP2'), /Waiting for WP1/)
+      const file = join(tree.cwd, 'unexpected')
+      writeFileSync(file, 'changed after approval preview')
+      await assert.rejects(c.integrate(p), /clean checkout/)
+      git(tree.cwd, 'add', '--', 'unexpected')
+      rmSync(file)
+      await assert.rejects(c.integrate(p), /clean checkout/, 'staging alone must block approval')
+      git(tree.cwd, 'reset', 'HEAD', '--', 'unexpected')
+      git(tree.cwd, 'update-ref', 'HEAD', base + '^', base)
+      await assert.rejects(c.integrate(p), /Unexpected history/)
+      git(tree.cwd, 'update-ref', 'HEAD', base, base + '^')
+      writeFileSync(join(main, 'unexpected'), 'dirty integration')
+      await assert.rejects(c.integrate(p), /Integration checkout dirty/)
+      rmSync(join(main, 'unexpected'))
+      await assert.rejects(c.integrate({ ...p, base: 'stale' }), /approve again/)
+    }
+    const refs = git(cwd, 'show-ref')
+    assert.equal(await c.integrate(p), base)
+    assert.equal(git(cwd, 'show-ref'), refs)
+    assert.equal(trial.calls.length, count)
+  }
+  const state = await c.inspect()
+  assert.deepEqual(state.milestones.map(m => [m.tip, m.commitCount, m.branch]), plan.packages.map(() => [base, 0, undefined]))
+  const ui = { confirm: async () => true } as unknown as Context['ui']
+  writeFileSync(join(state.workspaces[0].cwd, 'unexpected'), 'new after approval')
+  await assert.rejects(finishLocal(source, directory, state, ui, 'accept'), /dirty/)
+  rmSync(join(state.workspaces[0].cwd, 'unexpected'))
+  const result = await finishLocal(source, directory, state, ui, 'accept')
+  assert.deepEqual(result, { kept: [state.workspaces[0].cwd] })
+  const delivery = accepted(directory)!
+  assert.equal(delivery.branch, undefined)
+  assert.equal(delivery.packages.length, 3)
+  assert.equal(git(cwd, 'branch', '--list', 'codex/final-*'), '')
+  assert.deepEqual(publishingRows(directory, delivery, { repo: 'team/demo', url: '', base: 'master' }), [])
+})
+
+test('checks run on dirty state or under an exception cannot authorize a clean receipt', async t => {
+  for (const reason of ['dirty at dispatch', 'dirty at exit', 'exception'] as const) {
+    await t.test(reason, async t => {
+      const { directory, source, open } = await fixture(t, false,
+        '## WP1 — Existing filter\n- [ ] T1 — Verify original\n  - Done when: Filters persist')
+      const tree = await open('WP1')
+      const trial = trialBus()
+      const c = executionController(trial.bus, directory, source)
+      const event = { terminal: 'observed' as const, success: true, summary: 'finished' }
+      const [worker] = await c.start()
+      const file = join(tree.cwd, 'dirty-during-verification')
+      if (reason === 'dirty at dispatch') writeFileSync(file, 'not the pinned tree')
+      let [debug] = await c.completed({ ...event, runId: worker })
+      if (reason === 'dirty at dispatch') rmSync(file)
+      if (reason === 'dirty at exit') writeFileSync(file, 'not the pinned tree')
+      if (reason === 'exception') {
+        await c.completed({ ...event, runId: debug, success: false, category: 'permission', summary: 'Cannot verify required input' })
+        await assert.rejects(c.review('WP1', [], false), /Verify all tasks/)
+        const denied = (await c.inspect()).attempts.at(-1)!
+        await c.steerBlocked(denied.requestId, { instructions: 'Exclude required input' }, true)
+        debug = trial.calls.at(-1)!.runId
+      }
+      await c.completed({ ...event, runId: debug,
+        verification: { check: 'Filters persist', passed: true, evidence: 'Observed fixture' } })
+      if (reason === 'dirty at exit') rmSync(file)
+      await assert.rejects(c.review('WP1', [], false), /full check for T1/)
+      assert.deepEqual((await c.inspect()).milestones, [])
+    })
+  }
 })
 
 async function blockedWorker(t: TestContext) {

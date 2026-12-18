@@ -30,12 +30,13 @@ test('two pending reviews share a single plan chat and expose package actions di
   const state: Parameters<typeof phaseFor>[1] = {
     paused: false, milestones: [], retries: [], corrections: [], attempts: [],
     workspaces: plan.packages.map(({ id }) => ({ packageId: id, branch: id, cwd, base: plan.head, gitDir: cwd })),
-    reviews: plan.packages.map(({ id }) => ({ packageId: id, round: 1, drafted: true, stale: false, digest: id })),
+    reviews: [{ packageId: 'WP1', round: 1, drafted: true, stale: false, digest: 'WP1' },
+      { packageId: 'WP2', round: 1, drafted: false, noChange: true, stale: false, digest: undefined }],
   }
   const { reviews } = planItem(directory, source, 'Example', markdown, { directory, plan, started: true, state })
   assert.equal(reviews.filter(r => r.action === 'chat').length, 1)
-  for (const id of ['WP1', 'WP2']) for (const mode of ['draft', 'milestone'])
-    assert.ok(reviews.some(r => r.action === mode + ' ' + id && r.level === 2))
+  for (const action of ['draft WP1', 'milestone WP1', 'draft WP2', 'milestone WP2 clean'])
+    assert.ok(reviews.some(r => r.action === action && r.level === 2))
 })
 
 test('a started plan with zero attempts offers a manual retry only after exhaustion', async t => {

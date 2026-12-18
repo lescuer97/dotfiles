@@ -11,7 +11,7 @@ export function responseFormat(a: Attempt) {
         ...(a.stage === 'draft' ? { draft: { commits: ['title'], paths: [['approved/path']], description: 'Markdown' } } : {}) }
     : a.agent === 'dependency-resolver' ? { check: a.check, passed: true, evidence: 'sources and verification', artifacts: [{ path: 'relative/path', sha256: '64 lowercase hex digits' }] }
     : a.agent === 'debug' ? { check: a.check, passed: true, evidence: 'command and observed result' }
-    : { implemented: true, summary: 'edits and remaining checks' }
+    : { implemented: true, summary: 'outcome, any edits, observed results and remaining checks' }
   const blocked = a.stage
     ? { stage: a.stage, digest: a.digest, passed: false, complete: false, evidence: 'specific blockers, failed checks or missing coverage' }
     : a.agent !== 'worker' ? { check: a.check, passed: false, evidence: 'failed command or reason verification was impossible' }

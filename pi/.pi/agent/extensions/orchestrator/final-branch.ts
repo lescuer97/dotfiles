@@ -3,7 +3,7 @@ import { git, type Milestone } from './binding.ts'
 
 export const finalBranch = (fingerprint: string) => 'codex/final-' + fingerprint.slice(0, 12)
 
-// Each milestone is either a package stack or a merge whose second parent
+// A changed milestone is either a package stack or a merge whose second parent
 // is that stack. Replay only the reviewed commits, in integration order.
 export function replayPackage(cwd: string, m: Milestone, parent: string) {
   const parents = git(cwd, 'show', '-s', '--format=%P', m.tip).split(' ')
@@ -33,8 +33,8 @@ export function prepareFinalBranch(cwd: string, milestones: Milestone[], fingerp
   const branch = finalBranch(fingerprint)
   let parent = milestones[0].target
   const packages = milestones.map(m => {
-    parent = replayPackage(cwd, m, parent)
+    if (!m.noChange) parent = replayPackage(cwd, m, parent)
     return { ...m, tip: parent }
   })
-  return { branch, packages }
+  return { branch: milestones.some(m => !m.noChange) ? branch : undefined, packages }
 }

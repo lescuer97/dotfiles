@@ -2,7 +2,7 @@ import { existsSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
 import { createRegistry } from '@earendil-works/pi-durable'
-import { integrationBase, git, reviewPlan, runDoc, type Source, type Workspace } from './binding.ts'
+import { integrationBase, git, mergePrerequisites, reviewPlan, runDoc, type Source, type Workspace } from './binding.ts'
 import { integration, ownsCheckout } from './integration.ts'
 import { withCoordinator } from './durable.ts'
 
@@ -16,6 +16,18 @@ export function checkWorkspace(project: string, workspace: Workspace) {
   const tip = git(cwd, 'rev-parse', 'HEAD')
   if (tip !== base && git(cwd, 'merge-base', base, tip) !== base) throw Error(`Unexpected history for ${branch}`)
   return tip
+}
+
+export function checkoutClean(cwd: string) {
+  try {
+    // A clean status is not proof if the index hides tracked paths from Git.
+    return !git(cwd, 'status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none') &&
+      !/(?:^|\0)[a-zS] /.test(git(cwd, 'ls-files', '-v', '-z'))
+  } catch { return false }
+}
+
+export function pinnedClean(project: string, tree: Workspace) {
+  return checkWorkspace(project, tree) === tree.base && checkoutClean(tree.cwd)
 }
 
 // Only call after authorizing local worktree creation. Pin the target commit seen
@@ -44,7 +56,7 @@ export async function provisionWorkspace(directory: string, source: Source, pack
     }
     if (pkg.blockers.length) {
       // Never fetch while holding the durable writer. Missing proof keeps the package waiting.
-      const pending = pkg.blockers.filter(id => !verifiedMerges?.has(id))
+      const pending = mergePrerequisites(plan, run.milestones, pkg.blockers).filter(id => !verifiedMerges?.has(id))
       if (pending.length) throw new PendingMerges('Waiting for final branch merges: ' + pending.join(', '))
     }
     if (existing) {

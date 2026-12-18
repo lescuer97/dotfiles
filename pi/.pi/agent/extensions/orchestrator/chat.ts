@@ -43,11 +43,11 @@ function respond(cwd: string, system: string, input: string, directory?: string)
 
 export function draft(cwd: string, prompt: string): Promise<string> {
   return respond(cwd, `Return only Markdown without fences. Start with a # title, outcome and shared constraints. Use only supplied facts. Label proposed additions and unknowns.
-Use headings like ## WP1 — Title for independently reviewable packages, one worktree each. Before tasks, describe the deliverable, owned components, shared contracts, boundaries and end-to-end review scenario.
+Use headings like ## WP1 — Title for independently reviewable packages, one worktree each. Before tasks, describe the deliverable, owned components, shared contracts, boundaries and end-to-end review scenario. Define observable outcomes and real acceptance checks, not mandatory edits. If the result already holds, evidence of verification is sufficient; do not ask for scripts, docs, tests or files just to record evidence. Specify required regression tests where they protect behavior. Express one-off setup as authorized direct commands, not repository deliverables. Local setup and ignored files do not transfer between worktrees.
 Number tasks consecutively from T1 across all packages in new plans. Preserve IDs, notes and completion marks on revision. Each task must stand alone with its package brief and shared context. Use this exact format with one line per field and no intervening prose. Use Blocked by for direct prerequisites across packages when a task consumes another package’s output. Name that output. One such edge holds the entire consuming package until the producing package merges. Separate unrelated work so it can proceed in parallel. Never infer dependencies from package numbers. Omit Blocked by for independent tasks.
 - [ ] T3 — Name the target, trigger, operation, observable result, failure behavior and focused test.
   - Blocked by: T1, T2
-  - Done when: Give a reproducible fixture, action, exact expected result and relevant regression case.`, prompt)
+  - Done when: State the reproducible action or observation, expected result and any required regression check.`, prompt)
 }
 
 export type Recovery = { dependencies: string } | { instructions: string } | { command: string }

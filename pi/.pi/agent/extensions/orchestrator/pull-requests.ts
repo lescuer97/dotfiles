@@ -11,10 +11,11 @@ export function accepted(directory: string): Delivery | undefined {
 }
 
 export function publishingRows(directory: string, delivery: Delivery, access: GitHubAccess) {
-  const { packages, branch } = delivery
+  const { branch } = delivery
+  const packages = delivery.packages.filter(m => !m.noChange)
   if (!packages.length) return []
-  // The first milestone stays fixed when a later follow-up revises the plan fingerprint.
-  const id = /^orchestrator\/([a-f0-9]{12})\/WP\d+$/.exec(packages[0].branch)?.[1]
+  // The first publishable milestone pins the remote ID across later plan revisions.
+  const id = /^orchestrator\/([a-f0-9]{12})\/WP\d+$/.exec(packages[0].branch ?? '')?.[1]
   if (!id || packages.some(m => !/^WP\d+$/.test(m.packageId))) throw Error('Invalid package history')
   const target = finalBranch(id)
   const rows = packages.map(m => ({ name: m.packageId, head: target + '-' + m.packageId.toLowerCase(), base: target }))
@@ -40,7 +41,8 @@ export async function publish(cwd: string, directory: string, delivery: Delivery
   const index = rows.findIndex(row => row.name === name)
   if (index < 0) throw Error('Review the package first')
   const { head, base } = rows[index]
-  const { packages, branch } = delivery
+  const { branch } = delivery
+  const packages = delivery.packages.filter(m => !m.noChange)
   const final = index === packages.length
   const binding = join(directory, 'github.json')
   const identity = JSON.stringify({ repo, base: remote.base })
@@ -117,12 +119,16 @@ export type MergeEvidence = {
 }
 
 export async function verifyMerges(cwd: string, directory: string, packages: Milestone[], check = githubAccess): Promise<MergeEvidence> {
+  const merged = new Set(packages.filter(m => m.noChange).map(m => m.packageId))
+  const total = packages.length
+  packages = packages.filter(m => !m.noChange)
+  if (!packages.length) return { kind: 'local', merged }
   const binding = join(directory, 'github.json')
   const run = githubCommands(cwd, 30000)
   if (!existsSync(binding)) {
     const destination = await publishingDestination(run)
-    return destination ? { kind: 'waiting', destination: destination.repo, merged: new Set() }
-      : { kind: 'local', merged: new Set(packages.map(m => m.packageId)) }
+    return destination ? { kind: 'waiting', destination: destination.repo, merged }
+      : { kind: 'local', merged: new Set([...merged, ...packages.map(m => m.packageId)]) }
   }
   const access = await check(cwd, true)
   if (!access || readFileSync(binding, 'utf8') !== JSON.stringify({ repo: access.repo, base: access.base }))
@@ -134,7 +140,6 @@ export async function verifyMerges(cwd: string, directory: string, packages: Mil
   if (!tip) throw Error('Missing remote final branch')
   await run('git', 'fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', access.url, tip)
   let previous = packages[0].target
-  const merged = new Set<string>()
   for (const [i, row] of rows.entries()) {
     const pulls: Pull[] = JSON.parse(await run('gh', 'api', '--hostname', 'github.com',
       'repos/' + access.repo + '/pulls?state=closed&head=' + encodeURIComponent(access.repo.split('/')[0] + ':' + row.head)))
@@ -152,5 +157,5 @@ export async function verifyMerges(cwd: string, directory: string, packages: Mil
   if (previous !== tip) throw Error('Remote final branch differs from approved PR history')
   // The PR and tree checks may span several network round trips.
   if (await finalTip() !== tip) throw Error('Remote final branch moved during verification')
-  return { kind: merged.size === packages.length ? 'verified' : 'waiting', destination: access.repo, tip, merged }
+  return { kind: merged.size === total ? 'verified' : 'waiting', destination: access.repo, tip, merged }
 }

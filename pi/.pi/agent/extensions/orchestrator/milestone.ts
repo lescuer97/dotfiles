@@ -3,14 +3,31 @@ import { dirname, join } from 'node:path'
 import { active, git, integrationBase, reviewPlan, type Run, type Source } from './binding.ts'
 import { advanceIntegration, integration } from './integration.ts'
 import { commitStack } from './stack.ts'
-import { commitGroups, delivery } from './review.ts'
+import { commitGroups, delivery, noChangeEvidence } from './review.ts'
+import { checkoutClean } from './worktrees.ts'
 
-// A milestone is a new local branch pointing at the reviewed tree, never a
-// commit in the user's checkout or a checkout/reset of a specialist worktree.
+// Changed milestones pin the reviewed tree on a separate local branch; clean
+// receipts pin the existing tip without changing refs or either checkout.
 export function proposal(run: Run, source: Source, packageId: string) {
   if (run.milestones.some(m => m.packageId === packageId)) throw Error('Package already integrated')
   if (run.attempts.some(a => active(a) && a.packageId === packageId)) throw Error('Wait for package specialists to exit')
   const plan = reviewPlan(source)
+  const latest = run.rounds.findLast(r => r.packageId === packageId)
+  if (latest?.noChange) {
+    const receipt = noChangeEvidence(run, plan, packageId)
+    if (latest.stale || JSON.stringify(receipt) !== JSON.stringify(latest.noChange))
+      throw Error('Stale no-change evidence; review again')
+    const base = integrationBase(plan, run.milestones)
+    const workspace = run.workspaces.find(w => w.packageId === packageId)!
+    const main = integration(dirname(dirname(workspace.cwd)), plan, base)
+    if (!main || !checkoutClean(main.cwd) || git(plan.cwd, 'merge-base', receipt.base, base) !== receipt.base)
+      throw Error('Integration checkout dirty or no longer contains the verified base')
+    const description = ['Verified without repository changes at ' + receipt.base, '',
+      ...receipt.checks.map(c => `${c.task} · ${c.check}\n${c.evidence}`),
+      '', 'Local setup and ignored files are not transferred.'].join('\n')
+    return { kind: 'no-change' as const, packageId, base, target: plan.head, fingerprint: plan.fingerprint, round: latest.number, receipt,
+      groups: [], draft: { description, skipped: [] } }
+  }
   const draft = delivery(run, plan, packageId)
   const pkg = plan.packages.find(p => p.id === packageId)!
   const workspace = run.workspaces.find(w => w.packageId === packageId)!
@@ -25,7 +42,7 @@ export function proposal(run: Run, source: Source, packageId: string) {
   const main = integration(dirname(dirname(workspace.cwd)), plan, base)
   if (!main) throw Error('Missing integration receipt')
   const groups = commitGroups(round.draft!, changed)
-  return { packageId, draft, groups, integration: main.cwd, cwd: plan.cwd, branch: `orchestrator/${plan.fingerprint.slice(0, 12)}/${packageId}`,
+  return { kind: 'changes' as const, packageId, draft, groups, integration: main.cwd, cwd: plan.cwd, branch: `orchestrator/${plan.fingerprint.slice(0, 12)}/${packageId}`,
     title: `${packageId}: ${pkg.title}`, paths: [...round.paths], digest: round.snapshot!.digest,
     tree: String(tree), head: workspace.base, base, target: plan.head }
 }
@@ -35,6 +52,11 @@ export type Proposal = ReturnType<typeof proposal>
 export function integrate(run: Run, source: Source, approved: Proposal) {
   const current = proposal(run, source, approved.packageId)
   if (JSON.stringify(current) !== JSON.stringify(approved)) throw Error('Milestone changed; approve again')
+  if (current.kind === 'no-change') {
+    const { packageId, base, target, receipt } = current
+    run.milestones.push({ packageId, tip: base, target, commitCount: 0, noChange: receipt })
+    return base
+  }
   const { cwd, packageId, branch, title, tree, head, base, target } = current
   const commits = commitStack(cwd, head, tree, current.groups)
   const commit = commits.at(-1)!

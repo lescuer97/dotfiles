@@ -3,8 +3,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, statSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { active, git, reviewPlan, type Attempt, type Expansion, type Round, type Run, type Source, type Stage, type Workspace } from './binding.ts'
-import { checkWorkspace } from './worktrees.ts'
+import { active, git, reviewPlan, type Attempt, type Expansion, type NoChange, type Round, type Run, type Source, type Stage, type Workspace } from './binding.ts'
+import { checkWorkspace, pinnedClean } from './worktrees.ts'
 
 const skills = join(homedir(), '.agents', 'skills')
 const script = join(skills, 'review-loop/scripts/review_snapshot.py')
@@ -73,6 +73,30 @@ export function validate(tree: Workspace, round: Round) {
   execFileSync('python3', [script, '--check', snap.dir], { cwd: tree.cwd, stdio: 'pipe' })
 }
 
+export function noChangeEvidence(run: Run, plan: ReturnType<typeof reviewPlan>, packageId: string): NoChange {
+  const pkg = plan.packages.find(p => p.id === packageId)
+  const tree = run.workspaces.find(w => w.packageId === packageId)
+  if (!pkg || !tree || run.approval?.fingerprint !== plan.fingerprint) throw Error('Unapproved package')
+  if (tree.pendingSetup || run.attempts.some(a => a.packageId === packageId && active(a)))
+    throw Error('Package has pending setup or active specialists')
+  if (!pinnedClean(plan.cwd, tree)) throw Error('No-change completion requires a clean checkout at the pinned base')
+  for (const id of pkg.blockers) {
+    const milestone = run.milestones.find(m => m.packageId === id)
+    if (!milestone || git(plan.cwd, 'merge-base', milestone.tip, tree.base) !== milestone.tip)
+      throw Error(`Missing prerequisite ${id} at the package base`)
+  }
+  const checks = pkg.tasks.map(t => {
+    const a = run.attempts.findLast(a => a.task === t.id)
+    if (!a || a.packageId !== packageId || a.stage || a.agent !== 'debug' || a.state !== 'verified' ||
+        a.cleanBase !== tree.base || a.check !== t.doneWhen || !a.evidence?.trim() ||
+        run.retries.some(r => r.task === t.id && r.retired.some(a =>
+          a.packageId === packageId && a.check === t.doneWhen && a.verificationException)))
+      throw Error(`Missing independent clean-base verification of the full check for ${t.id}`)
+    return { task: t.id, requestId: a.requestId, check: a.check, evidence: a.evidence }
+  })
+  return { base: tree.base, checks }
+}
+
 export function beginReview(run: Run, source: Source, packageId: string, approvedPaths: string[], documentApi: boolean) {
   const plan = reviewPlan(source)
   const pkg = plan.packages.find(p => p.id === packageId)
@@ -83,15 +107,25 @@ export function beginReview(run: Run, source: Source, packageId: string, approve
   if (!pkg.tasks.every(t => run.attempts.some(a => a.task === t.id && a.state === 'verified'))) throw Error('Verify all tasks first')
   checkWorkspace(plan.cwd, tree)
   const previous = run.rounds.filter(r => r.packageId === packageId)
+  const last = previous.at(-1)
   if (previous.length >= 3) throw Error('Three review rounds exhausted; human decision required')
   const paths = [...new Set(approvedPaths)].sort()
+  if (!paths.length) {
+    if (reviewPaths(tree).all.length) throw Error('Review scope changed; confirm the exact file list')
+    if (last && !last.noChange && (!last.stale || run.attempts.some(a =>
+      a.packageId === packageId && a.round === last.number && a.state === 'blocked')))
+      throw Error('Resolve the outstanding diff review before recording no changes')
+    const noChange = noChangeEvidence(run, plan, packageId)
+    run.rounds.push({ packageId, number: previous.length + 1, paths, documentApi: false, noChange })
+    return
+  }
   scope(tree, paths)
   run.rounds.push({ packageId, number: previous.length + 1, paths, documentApi })
 }
 
 export function reviewStage(run: Run, tree: Workspace) {
   const round = run.rounds.findLast(r => r.packageId === tree.packageId)
-  if (!round || round.stale || round.draft) return
+  if (!round || round.stale || round.draft || round.noChange) return
   const history = run.attempts.filter(a => a.packageId === tree.packageId && a.round === round.number)
   if (!round.retryAxis && history.some(a => a.state === 'blocked')) return
   const stages: Stage[] = [...(round.scopeReview ? ['scope' as const] : []), 'simplify', ...(round.documentApi ? ['document' as const] : []), 'final', 'standards', 'spec', 'security', 'draft']

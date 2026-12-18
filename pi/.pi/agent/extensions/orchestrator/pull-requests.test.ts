@@ -20,12 +20,15 @@ test('package drafts go to final in order, then final targets master without adv
   const remote = { repo: 'team/demo', url, base: 'master' as const }
   const branch = 'codex/final-abcdef123456'
   git(cwd, 'switch', '-c', branch)
-  const packages = ['WP1', 'WP2'].map(packageId => {
+  const [a, b] = ['WP1', 'WP2'].map(packageId => {
     writeFileSync(join(cwd, packageId), 'done')
     git(cwd, 'add', packageId)
     git(cwd, 'commit', '-m', packageId)
     return { packageId, target, commitCount: 1, tip: git(cwd, 'rev-parse', 'HEAD'), branch: 'orchestrator/abcdef123456/' + packageId }
   })
+  const clean = (packageId: string, tip: string) => ({ packageId, target, tip, commitCount: 0,
+    noChange: { base: tip, checks: [{ task: 'T3', requestId: 'clean', check: 'Existing fixture', evidence: 'Exit 0' }] } })
+  const packages = [clean('WP3', target), a, clean('WP4', a.tip), b, clean('WP5', b.tip)]
   git(cwd, 'switch', 'master')
   const delivery = { packages, branch }
   const rows = publishingRows(cwd, delivery, remote)
@@ -46,11 +49,13 @@ if (process.argv.includes('draft=true')) {
 `, { mode: 0o755 })
   git(cwd, 'remote', 'add', 'origin', url)
   git(cwd, 'remote', 'add', 'upstream', 'git@github.com:team/demo.git')
-  assert.deepEqual(await verifyMerges(cwd, cwd, packages), { kind: 'local', merged: new Set(['WP1','WP2']) })
+  const noPr = ['WP3', 'WP4', 'WP5']
+  assert.deepEqual(await verifyMerges(cwd, cwd, packages), { kind: 'local', merged: new Set([...noPr, 'WP1','WP2']) })
   git(cwd, 'remote', 'set-url', 'origin', 'git@github.com:team/demo.git')
-  assert.deepEqual(await verifyMerges(cwd, cwd, packages), { kind: 'waiting', destination: remote.repo, merged: new Set() })
+  assert.deepEqual(await verifyMerges(cwd, cwd, packages), { kind: 'waiting', destination: remote.repo, merged: new Set(noPr) })
   const open = (name: string) =>
     publish(cwd, cwd, delivery, name, 'Test', async () => remote)
+  await assert.rejects(open('WP3'), /Review the package first/)
   await assert.rejects(open('Final'), /Merge WP1/)
   git(url, 'branch', rows[0].head, target)
   await assert.rejects(open('WP1'), /different commits/)
@@ -74,18 +79,18 @@ if (process.argv.includes('draft=true')) {
   })
   await assert.rejects(verifyMerges(cwd, cwd, packages, async () => undefined), /Cannot verify/)
   await assert.rejects(verifyMerges(cwd, cwd, packages, async () => ({ ...remote, repo: 'other/repo' })), /Cannot verify/)
-  assert.deepEqual([...(await verified()).merged], [])
+  assert.deepEqual([...(await verified()).merged], noPr)
   merge(0)
   const first = git(url, 'rev-parse', branch)
-  assert.deepEqual(await verified(), { kind: 'waiting', destination: remote.repo, tip: first, merged: new Set(['WP1']) })
+  assert.deepEqual(await verified(), { kind: 'waiting', destination: remote.repo, tip: first, merged: new Set([...noPr, 'WP1']) })
   git(url, 'update-ref', 'refs/heads/' + branch, target, first)
   await assert.rejects(verified(), /Unverified|differs/)
   git(url, 'update-ref', 'refs/heads/' + branch, first, target)
   assert.equal(await open('WP2'), 'pr/1')
   await assert.rejects(open('Final'), /Merge WP2/)
   merge(1)
-  assert.deepEqual(await verified(), { kind: 'verified', destination: remote.repo, tip: git(url,'rev-parse',branch), merged: new Set(['WP1','WP2']) })
-  await assert.rejects(verifyMerges(cwd, cwd, [{ ...packages[0], tip: target }, packages[1]], async () => remote), /Unverified/)
+  assert.deepEqual(await verified(), { kind: 'verified', destination: remote.repo, tip: git(url,'rev-parse',branch), merged: new Set([...noPr, 'WP1','WP2']) })
+  await assert.rejects(verifyMerges(cwd, cwd, [{ ...a, tip: target }, b], async () => remote), /Unverified/)
   assert.equal(await open('Final'), 'pr/2')
   assert.equal(git(url, 'rev-parse', 'master'), target)
   assert.equal(git(cwd, 'rev-parse', 'HEAD'), target)

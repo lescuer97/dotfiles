@@ -13,6 +13,7 @@ export type Workspace = { packageId: string; cwd: string; branch: string; base: 
 export type Stage = 'scope' | 'simplify' | 'document' | 'final' | 'standards' | 'spec' | 'security' | 'draft'
 export const canSkip = (stage?: Stage) => !!stage && stage !== 'scope' && stage !== 'draft'
 export type Expansion = { path: string; reason: string }
+export type NoChange = { base: string; checks: { task: string; requestId: string; check: string; evidence: string }[] }
 export type Round = {
   packageId: string; number: number; paths: string[]; documentApi: boolean
   snapshot?: { dir: string; digest: string }
@@ -22,6 +23,7 @@ export type Round = {
   retryAxis?: 'standards' | 'spec'
   scopeReview?: boolean
   extraPaths?: string[]
+  noChange?: NoChange
 }
 
 export type Attempt = {
@@ -38,13 +40,16 @@ export type Attempt = {
   requestScope?: boolean
   category?: "permission" | "ambiguity" | "infrastructure" | "changes-requested"
   evidence?: string
+  cleanBase?: string
   report?: import('./native.ts').Report
 }
 
 export const permissionBlock = (a: Attempt) => !a.stage && a.state === 'blocked' && a.category === 'permission'
 export const active = (a: Attempt) => ['reserved', 'running', 'uncertain'].includes(a.state)
 
-export type Milestone = { packageId: string; branch: string; tip: string; target: string; commitCount: number }
+export type Milestone = {
+  packageId: string; tip: string; target: string; commitCount: number; branch?: string; noChange?: NoChange
+}
 
 type History = {
   corrections: { packageId: string; task: string; human: boolean; instruction: string; retired: Attempt[]; rounds: Round[] }[]
@@ -84,12 +89,27 @@ export function git(cwd: string, ...args: string[]) {
 
 export function integrationBase(plan: ReturnType<typeof reviewPlan>, milestones?: Milestone[]) {
   const target = plan.head
-  const last = milestones?.at(-1)
-  if (!last) return target
-  if (last.target !== target || git(plan.cwd, 'rev-parse', '--verify', `refs/heads/${last.branch}`) !== last.tip) {
+  const index = milestones?.findLastIndex(m => !m.noChange) ?? -1
+  const last = index < 0 ? undefined : milestones?.[index]
+  const tip = last?.tip ?? target
+  if ((last && (!last.branch || last.target !== target || git(plan.cwd, 'rev-parse', '--verify', `refs/heads/${last.branch}`) !== tip)) ||
+      milestones?.slice(index + 1).some(m => m.branch || m.commitCount !== 0 || m.target !== target || m.tip !== tip)) {
     throw Error('Integration branch changed; reconcile before continuing')
   }
-  return last.tip
+  return tip
+}
+
+// A no-change prerequisite has no PR of its own. Its changed prerequisites
+// still need fresh remote proof when admitting downstream work.
+export function mergePrerequisites(plan: ReturnType<typeof reviewPlan>, milestones: Milestone[], blockers: string[]) {
+  const pending = new Set(blockers)
+  const changed: string[] = []
+  for (const id of pending) {
+    if (milestones.some(m => m.packageId === id && m.noChange)) {
+      for (const dep of plan.packages.find(p => p.id === id)!.blockers) pending.add(dep)
+    } else changed.push(id)
+  }
+  return changed
 }
 
 // Read once: the digest and parsed tasks must describe exactly the same bytes.

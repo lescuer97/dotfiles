@@ -427,7 +427,8 @@ function coordinator(pi: Host, host: Context) {
         const tip = state.milestones.at(-1)?.tip
         if (!tip || !plan.packages.every(p => state.milestones.some(m => m.packageId === p.id)))
           throw Error('Approve all packages first')
-        const choice = await show(ctx, finalRows(plan, tip, key), {})
+        const noChange = state.milestones.every(m => m.noChange)
+        const choice = await show(ctx, finalRows(plan, tip, key, noChange), {})
         if (!choice) return
         if (reviewPlan(source).fingerprint !== plan.fingerprint) throw Error('Plan changed. Review delivery again.')
         if (choice === 'changes') {
@@ -445,7 +446,7 @@ function coordinator(pi: Host, host: Context) {
         if (choice !== 'accept' && choice !== 'reject') return
         const finished = await commands.finish(key, choice)
         if (!finished) return
-        const outcome = choice === 'accept' ? 'Created ' + finalBranch(plan.fingerprint) : 'Rejected'
+        const outcome = choice === 'accept' ? noChange ? 'Accepted without changes' : 'Created ' + finalBranch(plan.fingerprint) : 'Rejected'
         ctx.ui.notify(clean([outcome + '. Plan archived. Original checkout unchanged.',
           ...finished.kept.map(path => 'Preserved worktree with ignored files · ' + path)].join('\n')))
         prefs.selected = key + ':README'

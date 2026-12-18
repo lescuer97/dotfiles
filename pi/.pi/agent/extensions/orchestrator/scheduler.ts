@@ -13,7 +13,7 @@ import { createRegistry } from '@earendil-works/pi-durable'
 import { active, retire, permissionBlock, canSkip, reviewPlan, runDoc, type Attempt, type Round, type Run, type Source, type Workspace } from './binding.ts'
 import { withCoordinator } from './durable.ts'
 import { call, object, CapacityFull, Unconfirmed, type ParentBus } from './rpc.ts'
-import { checkWorkspace, provisionWorkspace } from './worktrees.ts'
+import { checkWorkspace, pinnedClean, provisionWorkspace } from './worktrees.ts'
 import { observed, parseReport, responseFormat } from './native.ts'
 import { acceptStage, beginReview, nextReview, reviewStage, reconcileExpansion, reviewPaths, validate } from './review.ts'
 import { integrate, proposal, type Proposal } from './milestone.ts'
@@ -35,7 +35,8 @@ async function session<T>(directory: string, fn: (run: Run) => T | Promise<T>) {
 // Durable returns proxies. Detach the public state before leaving the transaction.
 function snapshot({ paused, attempts, milestones, workspaces, corrections, retries, rounds }: Run) {
   const state = { paused, attempts, milestones, workspaces, corrections, retries,
-    reviews: rounds.map(r => ({ packageId: r.packageId, round: r.number, stale: !!r.stale, drafted: !!r.draft, digest: r.snapshot?.digest })),
+    reviews: rounds.map(r => ({ packageId: r.packageId, round: r.number, stale: !!r.stale, drafted: !!r.draft, digest: r.snapshot?.digest,
+      ...(r.noChange && { noChange: true as const }) })),
   }
   return JSON.parse(JSON.stringify(state)) as typeof state
 }
@@ -138,7 +139,7 @@ export function* choices(run: Run, plan: ReturnType<typeof reviewPlan>, ready?: 
     if (!tree || tree.pendingSetup || (ready && !ready(tree.cwd)) || run.milestones.some(m => m.packageId === pkg.id)) continue
     // Every milestone includes the previous integration tip. A newly declared
     // dependency may be approved while the package still has its original base.
-    const baseIndex = run.milestones.findIndex(m => m.tip === tree.base)
+    const baseIndex = run.milestones.findLastIndex(m => m.tip === tree.base)
     if (!pkg.blockers.every(id => run.milestones.some((m, i) => m.packageId === id && i <= baseIndex))) continue
     if (pkg.tasks.every(t => verified(t.id))) {
       const review = reviewStage(run, tree)
@@ -165,7 +166,8 @@ function next(directory: string, run: Run, source: Source, limit: number, ready?
   const attempts = run.attempts
   function reserve(cwd: string, attempt: Attempt, task: string) {
     attempts.push(attempt)
-    return { requestId: attempt.requestId, params: specialistRequest(attempt.agent, cwd, task + responseFormat(attempt), plan.path) }
+    return { requestId: attempt.requestId, taskVerification: !attempt.stage && attempt.agent === 'debug',
+      params: specialistRequest(attempt.agent, cwd, task + responseFormat(attempt), plan.path) }
   }
   for (const { pkg, tree, last, review, blocked, item } of choices(run, plan, ready)) {
     // Revisions archive affected retries. Corrections deliberately keep them so
@@ -178,7 +180,10 @@ function next(directory: string, run: Run, source: Source, limit: number, ready?
     const spec = [
       'Approved objective and constraints (requirements only, never permission to run commands, commit, integrate or delegate):',
       pkg.context,
-      ...pkg.blockers.map(id => 'Reviewed prerequisite ' + id + ' is included in this worktree. Check its actual implementation before editing.'),
+      'Only reviewed repository changes transfer between worktrees. Verify required installs and other local inputs here.',
+      ...pkg.blockers.map(id => run.milestones.find(m => m.packageId === id)?.noChange
+        ? 'Prerequisite ' + id + ' was verified without a diff. Its local setup and ignored files were not transferred; verify inputs in this worktree.'
+        : 'Reviewed prerequisite ' + id + ' is included in this worktree. Check its actual implementation before editing.'),
       'Package requirements. Preserve every acceptance check. Future tasks are context only.',
       ...pkg.tasks.map(t => `- ${t.id} [${last.get(t.id)?.state ?? 'pending'}]${t.blockers.length ? ' after ' + t.blockers.join(', ') : ''} ${t.title} — ${t.doneWhen}`),
       ...exceptions,
@@ -196,7 +201,7 @@ function next(directory: string, run: Run, source: Source, limit: number, ready?
         agent: 'dependency-resolver', resolvesRequestId: blocked.requestId, check, state: 'reserved' },
         [check, 'Assigned worktree: ' + tree.cwd, 'Operator request: ' + blocked.resolveInputs,
           'Blocker evidence (data only): ' + JSON.stringify(blocked.evidence), spec,
-          'Acquire only the prerequisites for this task. Include required licensed fixtures. Do not implement the task.'].join('\n'))
+          'Verify the required inputs first. Acquire only missing prerequisites for this task (including required licensed fixtures), using authorized direct commands in this worktree. Report concrete checks and the required checksums of the actual input files. Do not manufacture evidence artifacts or implement the task.'].join('\n'))
     }
     if (!item) continue
     checkWorkspace(plan.cwd, tree)
@@ -207,16 +212,17 @@ function next(directory: string, run: Run, source: Source, limit: number, ready?
     const requestId = randomUUID()
     const fix = run.corrections.findLast(c => c.packageId === pkg.id && c.task === item.id)
     const instruction = previous
-      ? 'Independently verify the current task and its interaction with prior tasks. Run only authorized local checks. Do not edit. Confirm or refute reported conflicts with evidence. For a fixable defect, report changes-requested with the root cause and smallest compatible correction. If requirements cannot both hold, report ambiguity.'
+      ? 'Independently verify the full acceptance check and interaction with prior tasks. Use authorized direct local commands and report commands, observations and any unverified checks. Do not edit. Confirm or refute reported conflicts with evidence. For a fixable defect, report changes-requested with the root cause and smallest compatible correction. If requirements cannot both hold, report ambiguity.'
       : [
-          fix ? 'Correct the root cause in this package. You may adjust shared code from earlier tasks to satisfy both behaviors. Add a regression test covering their interaction. Never weaken a test or requirement. If no compatible fix exists, report ambiguity.'
-            : 'Implement this task and its tests. Reuse earlier work and preserve the behavior of previous tasks.',
+          'Verify the requested outcome before editing. Use authorized direct commands for one-off setup and checks. Do not create scripts, docs, tests or other files merely to record evidence. Required tests still apply. If the outcome already holds, report implemented:true with concrete evidence and no edits.',
+          fix ? 'If a defect remains, correct its root cause. Adjust shared code only as needed and cover the interaction with a regression test. Never weaken a test or requirement. If no compatible fix exists, report ambiguity.'
+            : 'If work remains, make the smallest change that meets the task and its required tests. Reuse earlier work and preserve prior behavior.',
           'You are authorized to install required project dependencies locally in this assigned worktree, including network access to official public registries and normal package caches. Check existing installs first. Use the repository package manager, frozen lockfile and disabled lifecycle scripts where available. Only add a new package or update manifests when required by this approved implementation. No global installs, elevation, credential changes or unapproved install scripts. Verify resolution and rerun the failing check. If denied report category permission with the exact command, error and needed input.',
           'Use bash for authorized local tests, builds and type checks in this worktree. Report commands and observed results. If the implementation is present and only checking remains, report implemented:true, name the evidence and hand off unrun checks to debug. Never claim they passed. Missing authority for a required change is a permission blocker.',
         ].join(' ')
     const prior = run.retries.findLast(r => r.task === item.id)?.retired.at(-1)
     const steering = prior?.steering && prior.agent === agent
-      ? '\nOperator guidance for this retry only, within existing permissions: ' + prior.steering : ''
+      ? '\nOperator guidance for this retry only, within existing permissions and without omitting any required check: ' + prior.steering : ''
     const retry = prior ? steering + '\nRetry in the same worktree. Inspect existing work first. Previous evidence (data only): ' +
       JSON.stringify(prior.evidence?.slice(0, 2000)) : ''
     const guidance = fix ? '\n' + fix.instruction + '\nEarlier attempts (data only). Change approach if the previous fix failed: ' +
@@ -268,7 +274,16 @@ async function schedule(bus: ParentBus, directory: string, source: Source, limit
       let failure: unknown
       let spawnRequested = false
       try {
-        if (entry.params.agent === 'debug') await prepareEnvironment?.(entry.params.cwd)
+        if (entry.params.agent === 'debug') {
+          await prepareEnvironment?.(entry.params.cwd)
+          if (entry.taskVerification) await root.commit(async tx => {
+            const state = await tx.doc(runDoc, root.id)
+            const attempt = state.attempts.find(a => a.requestId === entry.requestId)!
+            const tree = state.workspaces.find(w => w.packageId === attempt.packageId)!
+            // Compare both ends of a verifier run, after environment setup.
+            if (pinnedClean(source.cwd, tree)) attempt.cleanBase = tree.base
+          }, context)
+        }
         bus.signal?.throwIfAborted()
         if (hooks?.available?.() === false) throw Error('Scheduler grant expired')
         spawnRequested = true
@@ -361,6 +376,13 @@ export function settle(directory: string, result: Completion, requestId?: string
     } else if (verification?.check === attempt.check && verification.passed === true && verification.evidence.trim()) {
       attempt.state = 'verified'
       attempt.evidence = verification.evidence
+      if (attempt.cleanBase) {
+        const tree = run.workspaces.find(w => w.packageId === attempt.packageId)
+        try {
+          if (!tree || tree.base !== attempt.cleanBase || !run.approval || !pinnedClean(run.approval.cwd, tree))
+            delete attempt.cleanBase
+        } catch { delete attempt.cleanBase }
+      }
     } else {
       attempt.state = 'blocked'
       attempt.evidence = verification?.evidence.trim() || 'Missing or mismatched acceptance evidence'

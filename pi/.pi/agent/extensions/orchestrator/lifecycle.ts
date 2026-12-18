@@ -147,7 +147,7 @@ export function planItem(
     for (const pkg of plan.packages) {
       if (state.milestones.some((m) => m.packageId === pkg.id)) continue
       const review = state.reviews.findLast((r) => r.packageId === pkg.id)
-      if (!review?.drafted || review.stale) continue
+      if ((!review?.drafted && !review?.noChange) || review.stale) continue
       if (!item.reviews.length) item.reviews.push({
         id: key + ':inbox', label: title, action: 'chat', tone: 'accent',
         details: ['Chat with orchestrator · pending package reviews', ...history(key).reverse()],
