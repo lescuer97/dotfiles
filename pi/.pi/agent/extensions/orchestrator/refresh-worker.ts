@@ -20,7 +20,7 @@ function version(sources = project.discover()) {
   }))
 }
 
-function scan({ runs, errors, access }: Scan): Result {
+function scan({ runs, errors, access, findings }: Scan): Result {
   const items: Parameters<typeof sections>[0] = []
   const drafts = project.discover()
   const sources = new Map(drafts.map(source => [project.location(source), source]))
@@ -51,7 +51,7 @@ function scan({ runs, errors, access }: Scan): Result {
         details: [error, 'Restore its README or checkout and refresh.'] }],
     })
   }
-  return { rows: sections(items), checkouts: [...checkouts], version: stamp }
+  return { rows: sections(items, findings), checkouts: [...checkouts], version: stamp }
 }
 
 async function handle(request: Request) {

@@ -129,6 +129,16 @@ Open **Corrections** and compare the latest finding with the previous one. A cor
 
 Compare the exact commands, target, build mode, environment and exit status. A successful build does not prove runtime behavior, and a passing test target does not cover a different failing target. Ask debug to reproduce the failing check in the assigned checkout. If a failure appears unrelated, compare with the same check on the approved base in an isolated checkout before calling it pre-existing. Record reused evidence separately from fresh execution.
 
+### Health warnings in Needs Attention
+
+The coordinator checks attached plans every 15 seconds. The private health service reads scheduler state under the project queue, then releases the queue before requesting worker transcripts. Observers see findings in the same sidebar snapshot.
+
+- **Repeated failure** appears after three consecutive matching errors for a command on the same broker. Success clears the warning. Separately, if the same specialist check produces the same blocker three times, automatic correction stops for that package. Inspect the evidence and supply new guidance. Other packages can continue.
+- **Scheduler stalled** appears after a minute of seeing the same eligible work and available project capacity without a launch. Waiting for setup, merge verification or a capacity retry does not count. Select the finding to reconcile and resume.
+- **No worker activity** appears after five minutes without a change in the selected runner’s transcript. If the transcript cannot be verified, the warning says activity is unavailable. Select it to inspect the runner. A long tool call can be quiet. The monitor never stops workers.
+
+The monitor keeps command error fingerprints, transcript digests and timers in memory. Reloading resets those observations. The package correction history survives reload. Checks require a responsive coordinator and scheduler queue.
+
 ### Nothing launches, or an installed fix seems absent
 
 Check for a paused plan, unmet package dependencies, exhausted slots or an uncertain runner. Confirm the previous runner exited before choosing **Verified stopped**. Use **Resume** after resolving the blocker. If another window owns the project, return to that window rather than starting a second coordinator.

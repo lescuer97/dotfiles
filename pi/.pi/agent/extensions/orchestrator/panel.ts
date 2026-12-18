@@ -17,6 +17,7 @@ import type { open } from './run.ts'
 
 export type Run = Awaited<ReturnType<typeof open>>
 export type RunPreview = Pick<Run, 'plan' | 'started' | 'directory'> & {
+  findings?: Run['findings']
   capacity?: 'waiting' | 'exhausted'
   state: Awaited<ReturnType<Run['execution']['inspect']>>
 }

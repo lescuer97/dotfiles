@@ -258,7 +258,7 @@ function coordinator(pi: Host, host: Context) {
   let version: string | undefined
   async function localRows(): Promise<{ rows: Row[]; version: string }> {
     const before = generation
-    const result = await reader.scan(runs, errors, access, sidebar.snapshot)
+    const result = await reader.scan(runs, errors, access, sidebar.snapshot, sidebar.findings())
     for (const cwd of result.checkouts) checkouts.add(cwd)
     return { rows: result.rows, version: before + ':' + result.version }
   }

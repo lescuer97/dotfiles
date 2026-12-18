@@ -1,7 +1,8 @@
 import { editPlan } from './edit.ts'
 import { openNeovim } from './tmux.ts'
 import { messageRun } from './panel.ts'
-import { inspectAgent } from './inspector.ts'
+import { monitor } from './health.ts'
+import { activityDigest, inspectAgent } from './inspector.ts'
 import { record, steer } from './chat.ts'
 import { stopAgents } from './cancel.ts'
 import { verifyMerges } from './pull-requests.ts'
@@ -227,7 +228,15 @@ export async function open(
       await openNeovim(await workspace.checkout(id), { orchestratorId, socketPath: socket.path }, id)
     },
   })
-  const off: Array<() => void> = []
+  const tracker = monitor(broker, changed)
+  const health = register('health', {
+    activity: activityDigest.bind(null, bus),
+    async check(): Promise<void> {
+      const sample = await controller.health(plan, gate.waiting)
+      await tracker.sample(sample, health.activity)
+    },
+  })
+  const off: Array<() => void> = [tracker.close]
   async function detach() {
     stop.abort()
     try {
@@ -240,6 +249,15 @@ export async function open(
     await broker.start()
     await execution.bind()
     socket = await listenSocket(gateway(broker), error => notify(clean(String(error)), 'error'))
+    let checking = false
+    const timer = setInterval(() => {
+      if (checking || !available()) return
+      checking = true
+      // The command receipt tracks failures without producing a toast every tick.
+      void health.check().catch(() => {}).finally(() => { checking = false })
+    }, 15000)
+    timer.unref()
+    off.push(() => clearInterval(timer))
     off.push(pi.events.on('subagent:async-complete', e => receive(e, true)))
     off.push(pi.events.on('subagent:process-terminal', e => receive(e, false)))
   } catch (error) {
@@ -291,6 +309,7 @@ export async function open(
     close: () => closing ??= shutdown(),
     source,
     directory,
+    get findings() { return tracker.findings() },
     get started() { return started },
     get plan() { return plan },
   }

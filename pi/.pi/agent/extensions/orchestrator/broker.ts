@@ -1,10 +1,11 @@
+import { monitor } from './health.ts'
 import { ServiceBroker, type Context } from 'moleculer'
 import { formatComment } from './comment.ts'
 import { serialQueue } from './pool.ts'
-import { object, Unconfirmed } from './rpc.ts'
+import { CapacityFull, object, Unconfirmed } from './rpc.ts'
 import { observerRequest } from './driver.ts'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
 
 const local = { logger: false, internalServices: false, skipProcessEventRegistration: true } as const
@@ -23,7 +24,7 @@ type Command = {
   target: string
   action: string
 }
-export type Receipt = Command & { outcome: 'completed' | 'rejected' | 'failed' | 'unconfirmed' }
+export type Receipt = Command & { failureKey?: string; outcome: 'completed' | 'rejected' | 'failed' | 'unconfirmed' }
 export const commandContext = new AsyncLocalStorage<Command>()
 
 // Only trusted local code supplies identity. Never retain arguments, results or
@@ -35,6 +36,7 @@ async function invoke<T>(broker: ServiceBroker, target: string, action: string, 
   const actor = action === 'scheduler.dispatch' ? 'scheduler' : action === 'worker.native' ? 'worker'
     : action.startsWith('orchestrator.') ? 'editor' : parent?.actor ?? (observer ? 'observer' : 'operator')
   const command: Command = { requestId: randomUUID(), parentId: parent?.requestId ?? observer?.id, actor, target: basename(target), action }
+  let failureKey: string | undefined
   let outcome: Receipt['outcome'] = 'rejected'
   try {
     if (!broker.started || !available()) throw Error('Coordinator unavailable')
@@ -44,10 +46,12 @@ async function invoke<T>(broker: ServiceBroker, target: string, action: string, 
     return result
   } catch (error) {
     if (error instanceof Unconfirmed) outcome = 'unconfirmed'
+    else if (outcome === 'failed' && error instanceof Error && !(error instanceof CapacityFull))
+      failureKey = createHash('sha256').update(error.name + '\n' + error.message).digest('hex')
     throw error
   } finally {
     // A diagnostic listener must not turn a committed effect into a retry.
-    try { broker.localBus.emit('command.receipt', { ...command, outcome }) }
+    try { broker.localBus.emit('command.receipt', { ...command, outcome, failureKey }) }
     catch { /* The owning transaction retains recovery evidence. */ }
   }
 }
@@ -134,10 +138,11 @@ export function sidebarBus<T, S, P extends Handlers>(handlers: {
   const sidebar = register('sidebar', requests)
   const commands = register('project', project)
   broker.localBus.on('sidebar.changed', changed)
+  const tracker = monitor(broker, () => broker.localBus.emit('sidebar.changed'))
   const ready = broker.start()
   return {
-    ...sidebar, commands, ready, github, snapshot: plan.snapshot,
+    ...sidebar, commands, ready, github, snapshot: plan.snapshot, findings: tracker.findings,
     changed: () => broker.localBus.emit('sidebar.changed'),
-    async close() { await ready; await broker.stop() },
+    async close() { tracker.close(); await ready; await broker.stop() },
   }
 }

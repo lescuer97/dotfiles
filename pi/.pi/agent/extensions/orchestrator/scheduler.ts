@@ -1,3 +1,4 @@
+import { repeated } from './health.ts'
 import { misplaced, repair as applyRepair } from './repair.ts'
 import { SetupRequired } from './environment.ts'
 import { stopRunner } from './cancel.ts'
@@ -14,7 +15,7 @@ import { withCoordinator } from './durable.ts'
 import { call, object, CapacityFull, Unconfirmed, type ParentBus } from './rpc.ts'
 import { checkWorkspace, provisionWorkspace } from './worktrees.ts'
 import { observed, parseReport, responseFormat } from './native.ts'
-import { acceptStage, beginReview, nextReview, reconcileExpansion, reviewPaths, validate } from './review.ts'
+import { acceptStage, beginReview, nextReview, reviewStage, reconcileExpansion, reviewPaths, validate } from './review.ts'
 import { integrate, proposal, type Proposal } from './milestone.ts'
 import { specialistRequest, validId } from './specialist.ts'
 
@@ -71,6 +72,7 @@ function candidate(run: Run, source: Source, packageId: string, human?: string) 
   if (!human && (round?.retryAxis || blocked.some(a => a.category === 'permission'))) return false
   const task = round ? packageId : blocked[0].task
   const prior = run.corrections.filter(c => c.packageId === packageId && c.task === task)
+  if (!human && blocked.some(a => repeated(a, prior))) return false
   if (!human && prior.length - 1 - prior.findLastIndex(c => c.human) >= 3) return false
   const tree = run.workspaces.find(w => w.packageId === packageId)
   if (!tree) return false
@@ -123,16 +125,11 @@ export type DispatchHooks = {
   invalidate?(): void
 }
 
-function next(directory: string, run: Run, source: Source, limit: number, ready?: (cwd: string) => boolean, eligible?: DispatchHooks['eligible']) {
-  if (run.paused) return
-  const plan = reviewPlan(source)
-  if (run.approval?.fingerprint !== plan.fingerprint) throw Error('Plan or checkout changed')
-  if (run.attempts.filter(active).length >= limit || run.attempts.some(a => active(a) && a.state !== 'running')) return
+// Shared, read-only selection. Health checks must never reserve work, capture
+// review snapshots or consume a one-use merge permit.
+export function* choices(run: Run, plan: ReturnType<typeof reviewPlan>, ready?: (cwd: string) => boolean) {
   const attempts = run.attempts
-  function reserve(cwd: string, attempt: Attempt, task: string) {
-    attempts.push(attempt)
-    return { requestId: attempt.requestId, params: specialistRequest(attempt.agent, cwd, task + responseFormat(attempt), plan.path) }
-  }
+  if (run.paused || attempts.some(a => active(a) && a.state !== 'running')) return
   const live = attempts.filter(active)
   const last = new Map(attempts.map(a => [a.task, a]))
   const verified = (id: string) => last.get(id)?.state === 'verified'
@@ -143,6 +140,34 @@ function next(directory: string, run: Run, source: Source, limit: number, ready?
     // dependency may be approved while the package still has its original base.
     const baseIndex = run.milestones.findIndex(m => m.tip === tree.base)
     if (!pkg.blockers.every(id => run.milestones.some((m, i) => m.packageId === id && i <= baseIndex))) continue
+    if (pkg.tasks.every(t => verified(t.id))) {
+      const review = reviewStage(run, tree)
+      if (review) yield { pkg, tree, last, key: review.stage, review: true as const }
+      continue
+    }
+    if (live.some(a => a.packageId === pkg.id)) continue
+    const blocked = pkg.tasks.map(t => last.get(t.id)).find(a => a?.state === 'blocked')
+    if (blocked?.resolveInputs) yield { pkg, tree, last, key: blocked.task + ' dependencies', blocked }
+    if (blocked) continue
+    const item = pkg.tasks.find(t => last.get(t.id)?.state === 'needs-check') ??
+      pkg.tasks.find(t => last.get(t.id)?.state === 'implemented') ??
+      pkg.tasks.find(t => !last.has(t.id) && t.blockers.every(verified))
+    if (!item) continue
+    yield { pkg, tree, last, item, key: item.id + (last.has(item.id) ? ' verification' : ' implementation') }
+  }
+}
+
+function next(directory: string, run: Run, source: Source, limit: number, ready?: (cwd: string) => boolean, eligible?: DispatchHooks['eligible']) {
+  if (run.paused) return
+  const plan = reviewPlan(source)
+  if (run.approval?.fingerprint !== plan.fingerprint) throw Error('Plan or checkout changed')
+  if (run.attempts.filter(active).length >= limit || run.attempts.some(a => active(a) && a.state !== 'running')) return
+  const attempts = run.attempts
+  function reserve(cwd: string, attempt: Attempt, task: string) {
+    attempts.push(attempt)
+    return { requestId: attempt.requestId, params: specialistRequest(attempt.agent, cwd, task + responseFormat(attempt), plan.path) }
+  }
+  for (const { pkg, tree, last, review, blocked, item } of choices(run, plan, ready)) {
     // Revisions archive affected retries. Corrections deliberately keep them so
     // independent regression checks and review see the same approved scope.
     const exceptions = pkg.tasks.flatMap(t => {
@@ -158,15 +183,12 @@ function next(directory: string, run: Run, source: Source, limit: number, ready?
       ...pkg.tasks.map(t => `- ${t.id} [${last.get(t.id)?.state ?? 'pending'}]${t.blockers.length ? ' after ' + t.blockers.join(', ') : ''} ${t.title} — ${t.doneWhen}`),
       ...exceptions,
     ].join('\n')
-    if (pkg.tasks.every(t => verified(t.id))) {
-      if (!run.rounds.some(r => r.packageId === pkg.id)) continue
+    if (review) {
       checkWorkspace(plan.cwd, tree)
       const stage = nextReview(directory, run, tree, spec)
       if (stage) return reserve(tree.cwd, stage.attempt, stage.task)
       continue
     }
-    if (live.some(a => a.packageId === pkg.id)) continue
-    const blocked = pkg.tasks.map(t => last.get(t.id)).find(a => a?.state === 'blocked')
     if (blocked?.resolveInputs) {
       checkWorkspace(plan.cwd, tree)
       const check = 'Verify all dependency inputs for ' + blocked.task
@@ -176,10 +198,6 @@ function next(directory: string, run: Run, source: Source, limit: number, ready?
           'Blocker evidence (data only): ' + JSON.stringify(blocked.evidence), spec,
           'Acquire only the prerequisites for this task. Include required licensed fixtures. Do not implement the task.'].join('\n'))
     }
-    if (blocked) continue
-    const item = pkg.tasks.find(t => last.get(t.id)?.state === 'needs-check') ??
-      pkg.tasks.find(t => last.get(t.id)?.state === 'implemented') ??
-      pkg.tasks.find(t => !last.has(t.id) && t.blockers.every(verified))
     if (!item) continue
     checkWorkspace(plan.cwd, tree)
     if (eligible && pkg.blockers.length && !attempts.some(a => a.packageId === pkg.id) &&
@@ -522,6 +540,17 @@ export function executionController(bus: ParentBus, directory: string, source: S
     },
     approveSetup: (id: string, token: string, apply: (cwd: string) => Promise<void>) => decideSetup(id, token, apply),
     declineSetup: (id: string, token: string) => decideSetup(id, token),
+    health: (plan: ReturnType<typeof reviewPlan>, waiting: (cwd: string) => boolean) => enqueue(async () => {
+      const sample = await session(directory, run => {
+        const runners = run.attempts.flatMap(a => a.runId && a.state === 'running'
+          ? [{ id: a.runId, label: a.packageId + ' · ' + (a.stage ?? a.task) + ' · ' + a.agent }] : [])
+        const choice = run.approval?.fingerprint === plan.fingerprint && member?.enabled()
+          ? Array.from(choices(run, plan, ready)).find(c => !waiting(c.tree.cwd)) : undefined
+        return { runners, eligible: choice && choice.pkg.id + ' · ' + choice.key }
+      })
+      if (sample.eligible && !await pool?.hasSlot()) sample.eligible = undefined
+      return sample
+    }),
     grant,
     wake: () => enqueue(() => dispatch()),
     correctAutomatic,

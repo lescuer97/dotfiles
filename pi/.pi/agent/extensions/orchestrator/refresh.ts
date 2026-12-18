@@ -8,6 +8,7 @@ import type { projectAt } from './project.ts'
 
 type Project = ReturnType<typeof projectAt>
 export type Scan = {
+  findings?: Run['findings']
   runs: Map<string, RunPreview>
   errors: Map<string, string>
   access: Map<string, GitHubAccess>
@@ -50,16 +51,16 @@ export function background(project: Project, pool: Pool) {
         for (const [key, run] of runs) {
           if (key !== run.directory || project.location(run.source) !== key)
             throw Error('Plan membership changed. Refresh the sidebar.')
-          batch.set(key, { directory: key, plan: run.plan, started: run.started, capacity: pool.capacity(key) })
+          batch.set(key, { directory: key, plan: run.plan, started: run.started, findings: run.findings, capacity: pool.capacity(key) })
         }
         return request<Scan['runs']>({ type: 'inspect', runs: batch })
       })
     }),
-    async scan(runs: Map<string, Run>, errors: Scan['errors'], access: Scan['access'], snapshot: () => Promise<Scan['runs']>) {
+    async scan(runs: Map<string, Run>, errors: Scan['errors'], access: Scan['access'], snapshot: () => Promise<Scan['runs']>, findings?: Scan['findings']) {
       for (;;) {
         const members = new Map(runs)
         const previews = await snapshot()
-        const result = await enqueue(() => request<Result>({ type: 'scan', data: { runs: previews, errors, access } }))
+        const result = await enqueue(() => request<Result>({ type: 'scan', data: { runs: previews, errors, access, findings } }))
         if (members.size === runs.size && [...members].every(([key, run]) => runs.get(key) === run)) return result
       }
     },

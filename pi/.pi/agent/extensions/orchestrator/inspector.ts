@@ -1,5 +1,5 @@
 import { validId } from './specialist.ts'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { callData, object, type ParentBus } from './rpc.ts'
 
 // Pi 0.90 puts progress and transcript in data.text, outside data.details.
@@ -28,4 +28,11 @@ export async function inspectAgent(bus: ParentBus, runId: string): Promise<strin
     bus.signal?.throwIfAborted()
     return [...summary, '', 'Transcript unavailable for this run']
   }
+}
+
+// Ignore elapsed time in status summaries. Keep only a digest of the verified transcript.
+export async function activityDigest(bus: ParentBus, id: string) {
+  if (!validId(id)) throw Error('Invalid run ID')
+  const lines = await status(bus, id, true)
+  return createHash('sha256').update(lines.join('\n')).digest('hex')
 }

@@ -89,7 +89,7 @@ export function beginReview(run: Run, source: Source, packageId: string, approve
   run.rounds.push({ packageId, number: previous.length + 1, paths, documentApi })
 }
 
-export function nextReview(directory: string, run: Run, tree: Workspace, spec: string) {
+export function reviewStage(run: Run, tree: Workspace) {
   const round = run.rounds.findLast(r => r.packageId === tree.packageId)
   if (!round || round.stale || round.draft) return
   const history = run.attempts.filter(a => a.packageId === tree.packageId && a.round === round.number)
@@ -97,6 +97,13 @@ export function nextReview(directory: string, run: Run, tree: Workspace, spec: s
   const stages: Stage[] = [...(round.scopeReview ? ['scope' as const] : []), 'simplify', ...(round.documentApi ? ['document' as const] : []), 'final', 'standards', 'spec', 'security', 'draft']
   const stage = round.retryAxis ?? stages.find(s => !history.some(a => a.stage === s))
   if (!stage || history.some(a => active(a) && !(stage === 'spec' && a.stage === 'standards'))) return
+  return { stage, round, history }
+}
+
+export function nextReview(directory: string, run: Run, tree: Workspace, spec: string) {
+  const next = reviewStage(run, tree)
+  if (!next) return
+  const { stage, round, history } = next
   if (stage === 'simplify' && round.scopeReview && !allowedExpansion(tree, round.paths, round.extraPaths)) {
     round.stale = true
     return

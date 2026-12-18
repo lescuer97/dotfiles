@@ -91,17 +91,34 @@ export class Pool {
     const previous = this.members.get(key)
     if (previous) this.pause(previous)
     this.members.set(key, member)
-    const pause = () => this.pause(member)
+    // A failed grant can remove a member from the rotation while durable
+    // work stays eligible. Keep monitoring until an explicit pause or detach.
+    let enabled = false
+    const pause = () => {
+      enabled = false
+      this.pause(member)
+    }
     member.signal?.addEventListener('abort', pause, { once: true })
     return {
       pause,
+      enabled: () => enabled && this.members.get(key) === member && !this.capacity(key) && !member.signal?.aborted,
       granted: () => this.granting === member && this.ready.has(member) && !member.signal?.aborted,
       dispatch: async (enable = false) => {
         if (this.members.get(key) !== member || member.signal?.aborted) return []
-        if (enable) this.ready.add(member)
+        if (enable) {
+          enabled = true
+          this.ready.add(member)
+        }
         return this.fill(member)
       },
     }
+  }
+
+  // Called in the same project queue turn as scheduler selection.
+  async hasSlot() {
+    let free = this.limit
+    for (const member of this.members.values()) if ((free -= await member.count()) <= 0) return false
+    return true
   }
 
   private async fill(caller: Member) {

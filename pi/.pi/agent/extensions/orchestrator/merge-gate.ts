@@ -10,6 +10,7 @@ export function mergeGate(
 ) {
   const pending = new Map<string, { key: string; verified: boolean }>()
   return {
+    waiting: (cwd: string) => pending.has(cwd),
     clear: () => pending.clear(),
     eligible(tree: Workspace, milestones: Milestone[], blockers: string[], fingerprint: string) {
       const { cwd, packageId } = tree

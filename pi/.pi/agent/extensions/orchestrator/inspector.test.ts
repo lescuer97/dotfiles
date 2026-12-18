@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { inspectAgent } from './inspector.ts'
+import { activityDigest, inspectAgent } from './inspector.ts'
 import type { ParentBus } from './rpc.ts'
 
 test('targets the exact agent and rejects missing or mismatched identities', async () => {
@@ -20,7 +20,11 @@ test('targets the exact agent and rejects missing or mismatched identities', asy
     },
   }
   assert.deepEqual(await inspectAgent(bus, runId), ['Running', '', 'Recent activity', 'read file?'])
+  const digest = await activityDigest(bus, runId)
+  assert.match(digest, /^[a-f0-9]{64}$/)
+  assert.equal(await activityDigest(bus, runId), digest)
   header = '00000000-0000-0000-0000-0000000000011'
+  await assert.rejects(activityDigest(bus, runId), /source/)
   assert.match((await inspectAgent(bus, runId)).join(' '), /unavailable/)
   runId = 'other'
   await assert.rejects(inspectAgent(bus, '00000000-0000-0000-0000-000000000001'), /did not match/)

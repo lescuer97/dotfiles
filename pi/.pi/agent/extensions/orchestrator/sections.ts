@@ -21,11 +21,14 @@ const groups: [Item['phase'] | 'queue' | 'attention', string, Row['tone'], strin
   ['archived', 'ARCHIVED', 'muted', 'Browse past orchestration history.'],
 ]
 
-export function sections(items: Item[]): Row[] {
+export function sections(items: Item[], findings: import('./health.ts').Finding[] = []): Row[] {
   return groups.flatMap(([phase, label, tone, description]) => {
     const plans = items.filter(item => item.phase === phase)
     const children = phase === 'attention' ? items.flatMap(item => item.attention ?? []) :
       phase === 'queue' ? items.flatMap(item => item.reviews) : plans.flatMap(item => item.rows)
+    if (phase === 'attention') for (const finding of findings) {
+      children.push({ ...finding, id: 'project:' + finding.id, tone: 'warn' })
+    }
     const titles = phase === 'queue' || phase === 'attention' ? children.filter(r => !r.level).map(r => r.label) : plans.map(p => p.title)
     const header: Row = {
       id: 'section:' + phase, label: label + ' · ' + titles.length, level: 0,

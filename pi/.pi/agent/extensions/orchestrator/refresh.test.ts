@@ -113,7 +113,8 @@ test('snapshot batches detached states and discards results after plan removal',
     const directory = project.location(source)
     const plan = reviewPlan(source)
     await bindPlan(directory, source, plan.fingerprint)
-    runs.set(directory, { directory, plan, source, started: false } as Run)
+    const findings = [{ id: 'failure-plan.start', label: 'Repeated failure · plan.start', details: ['inspect'] }]
+    runs.set(directory, { directory, plan, source, started: false, findings } as Run)
   }
   const [first, second] = [...runs.keys()]
   await assert.rejects(reader.snapshot(new Map([[second, runs.get(first)!]])), /membership/)
@@ -127,7 +128,10 @@ test('snapshot batches detached states and discards results after plan removal',
       renameSync(join(first, 'source.json'), join(first, 'archived.json'))
     } else assert.equal(snapshot.get(second)!.state.paused, false)
     return snapshot
-  })
+  }, [{ id: 'failure-sidebar.version', label: 'Repeated failure · sidebar.version', details: ['inspect'] }])
+  assert.equal(rows.rows.find(r => r.id === 'section:attention')?.label, 'NEEDS ATTENTION · 2')
+  assert.ok(rows.rows.some(r => r.id === second + ':health-failure-plan.start'))
+  assert.ok(rows.rows.some(r => r.id === 'project:failure-sidebar.version'))
   const actions = messages.mock.calls.map(c => c.arguments[0] as Request)
   assert.deepEqual(actions.flatMap(req => req.type === 'inspect' ? [[...req.runs.keys()]] : []),
     [[first, second], [second]])

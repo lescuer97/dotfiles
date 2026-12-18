@@ -1,3 +1,4 @@
+import { repeated } from './health.ts'
 import { active, canSkip, type reviewPlan } from './binding.ts'
 import type { Row } from './board.ts'
 import type { inspectExecution } from './scheduler.ts'
@@ -19,11 +20,13 @@ export function attention(key: string, title: string, plan: ReturnType<typeof re
       .map(a => [a.stage ?? a.task, a]))
     const attempts = [...current.values()]
     const blocked = attempts.filter(a => a.state === 'blocked')
+    const loop = blocked.find(a => repeated(a, state.corrections))
     const uncertain = attempts.filter(a => a.state === 'uncertain')
     if (!uncertain.length && !blocked.length && !review?.stale) continue
     const pending = attempts.filter(a => active(a) && a.state !== 'uncertain').map(a => a.stage ?? a.task)
     const details = [pkg.id + ' · ' + pkg.title]
     const history = state.corrections.filter(c => c.packageId === pkg.id)
+    if (loop) details.push('Same failure three times. Automatic correction stopped. Inspect the evidence and provide new guidance.')
     if (history.length) details.push('Correction history · '+history.length+' attempts')
     if (review?.stale) details.push('The reviewed snapshot changed. A new review is required.')
     for (const a of uncertain) {
@@ -41,7 +44,7 @@ export function attention(key: string, title: string, plan: ReturnType<typeof re
         a.need ? 'Permission · ' + a.need + ' · choose an action' : a.category ?? a.check, a.evidence || 'No evidence recorded.')
     }
     if (pending.length) details.push('', 'Wait for outstanding specialists before retrying · ' + pending.join(', '))
-    rows.push({ id: key + ':attention-' + pkg.id, label: title + ' · ' + pkg.id + ' ' + pkg.title,
+    rows.push({ id: key + ':attention-' + pkg.id, label: title + ' · ' + pkg.id + ' ' + (loop ? 'Repeated failure · ' + (loop.stage ?? loop.task) : pkg.title),
       action: 'resolve ' + pkg.id, details, tone: 'warn' })
   }
   return rows

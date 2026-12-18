@@ -33,7 +33,7 @@ test('corrections stop after three attempts and require human input before resum
     const [debug] = await controller.completed({...success, runId: worker})
     assert.equal(calls.at(-1)?.agent, 'debug')
     if (!n) await controller.pause()
-    const launched = await controller.completed({...fail, runId: debug})
+    const launched = await controller.completed({...fail, summary: 'missing filter ' + n, runId: debug})
     if (!n) assert.deepEqual(launched, [])
     worker = (n ? launched : await controller.resume())[0]
     if (n < 3) {

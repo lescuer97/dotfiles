@@ -111,6 +111,13 @@ export function planItem(
     header.label = progress + ' ' + title
     header.details.unshift(progress + ' verified · ' + state.attempts.filter(active).length + ' active', '')
     item.attention = attention(key, title, plan, state)
+    for (const finding of run.findings ?? []) {
+      if (finding.action?.startsWith('activity ') && !state.attempts.some(a =>
+        a.state === 'running' && finding.action === 'activity ' + a.runId)) continue
+      if (finding.id === 'dispatch' && (state.paused || run.capacity)) continue
+      item.attention.push({ ...finding, id: key + ':health-' + finding.id,
+        label: title + ' · ' + finding.label, tone: 'warn' })
+    }
     if (github) item.rows.push(...publishingRows(key, { packages: state.milestones }, github))
     if (item.phase !== 'final') remove(true)
     for (const row of rowsFor(run)) {
