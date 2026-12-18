@@ -8,15 +8,14 @@ import type { projectAt } from './project.ts'
 
 type Project = ReturnType<typeof projectAt>
 export type Scan = {
-  runs: Map<string, Omit<RunPreview, 'state'>>
+  runs: Map<string, RunPreview>
   errors: Map<string, string>
   access: Map<string, GitHubAccess>
 }
 export type Result = { rows: Row[]; checkouts: string[]; version: string }
-export type Request = { type: 'version' } | { type: 'inspect'; keys: string[] } | { type: 'scan'; data: Scan }
+export type Request = { type: 'version' } | { type: 'inspect'; runs: Map<string, Omit<RunPreview, 'state'>> } | { type: 'scan'; data: Scan }
 
-// Reuse one thread per coordinator. Serialize requests so only one snapshot can own
-// the worker's temporary execution state, and shutdown never strands a pending caller.
+// One request at a time per worker so replies always reach the right caller.
 export function background(project: Project, pool: Pool) {
   let worker: Worker | undefined
   let closed = false
@@ -42,13 +41,28 @@ export function background(project: Project, pool: Pool) {
   }
   return {
     version: () => enqueue(() => request<string>({ type: 'version' })),
-    scan: (runs: Map<string, Run>, errors: Scan['errors'], access: Scan['access']) => enqueue(async () => {
-      const previews = new Map([...runs].map(([key, { plan, started, directory }]) =>
-        [key, { plan, started, directory }] as const))
-      // Only durable reads share the scheduler queue. Git and file scanning never hold it.
-      if (previews.size) await pool.enqueue(() => request<void>({ type: 'inspect', keys: [...previews.keys()] }))
-      return request<Result>({ type: 'scan', data: { runs: previews, errors, access } })
+    snapshot: (runs: Map<string, Run>) => enqueue(async () => {
+      if (!runs.size) return new Map<string, RunPreview>()
+      // Wait for earlier worker requests before taking the scheduler queue. Never
+      // hold it for Git discovery or call plan.inspect from inside the queue.
+      return pool.enqueue(() => {
+        const batch = new Map<string, Omit<RunPreview, 'state'>>()
+        for (const [key, run] of runs) {
+          if (key !== run.directory || project.location(run.source) !== key)
+            throw Error('Plan membership changed. Refresh the sidebar.')
+          batch.set(key, { directory: key, plan: run.plan, started: run.started })
+        }
+        return request<Scan['runs']>({ type: 'inspect', runs: batch })
+      })
     }),
+    async scan(runs: Map<string, Run>, errors: Scan['errors'], access: Scan['access'], snapshot: () => Promise<Scan['runs']>) {
+      for (;;) {
+        const members = new Map(runs)
+        const previews = await snapshot()
+        const result = await enqueue(() => request<Result>({ type: 'scan', data: { runs: previews, errors, access } }))
+        if (members.size === runs.size && [...members].every(([key, run]) => runs.get(key) === run)) return result
+      }
+    },
     async close() {
       closed = true
       await enqueue(async () => worker?.terminate())

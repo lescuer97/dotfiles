@@ -62,7 +62,9 @@ Pi never merges PRs. Local acceptance and rejection leave published branches and
 
 ## Recovery and limitations
 
-The first window owns the project lease. Other windows follow the owner’s updates and can pause, ask questions and send specialist guidance. Use takeover only after the owner has closed. No daemon continues dispatching after Pi exits. Reopening restores registered runs and requires explicit resume with runner reconciliation. An uncertain launch, changed checkout, changed setup or partial Git operation can require manual reconciliation. Preserve worktrees and the Pi state directory.
+After upgrading, run `/reload` in the coordinator window first, then reload observers. Only the coordinator updates the mailbox schema.
+
+The first window owns the project lease. Other windows follow the owner’s updates and can pause, ask questions and send specialist guidance. An observer waiting for a model reply does not block pause or guidance from another window. Messages for one plan stay ordered. A request can wait up to 120 seconds in the queue. Once accepted, a chat has 195 seconds to return. For an unconfirmed request, inspect the transcript before sending it again. Late replies carry the original request ID in `conversation.jsonl`. Use takeover only after the owner has closed. No daemon continues dispatching after Pi exits. Reopening restores registered runs and requires explicit resume with runner reconciliation. An uncertain launch, changed checkout, changed setup or partial Git operation can require manual reconciliation. Preserve worktrees and the Pi state directory.
 
 Chat, steering, reviews and draft creation may use configured model providers. Messages and evidence are retained locally. Environment variables apply to setup commands. Setup does not run cleanup hooks. Archived READMEs should stay in place to keep them visible. Use a fresh plan path for a new run.
 

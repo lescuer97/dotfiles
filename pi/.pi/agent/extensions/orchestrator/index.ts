@@ -75,12 +75,17 @@ function coordinator(pi: Host, host: Context) {
   let closed = false
   let mutating = false
   let observerDone: Promise<void> | undefined
-  // Release the coordinator while the editor is idle. If an observer is still
-  // working on submission or Escape, finish that request before resuming.
+  const observerChats = new Map<string, Promise<void>>()
+  let conversationKey: string | undefined
+  // Advisory chat writes only its own conversation. Esc and independent
+  // controls need not wait for the model. Serialize same-plan submissions.
   ctx.ui.waitForChat = async input => {
     mutating = false
-    try { return await input }
-    finally {
+    try {
+      const text = await input
+      if (conversationKey && text?.trim()) await observerChats.get(conversationKey)
+      return text
+    } finally {
       mutating = true
       await observerDone
     }
@@ -94,6 +99,7 @@ function coordinator(pi: Host, host: Context) {
   }
   const sidebar = sidebarBus({
     menu, remote, action: dispatch,
+    snapshot: () => reader.snapshot(runs),
     version: () => driver.owner ? reader.version().then(v => generation + ':' + v) : driver.request('', 'version'),
     changed() { generation++; refresh?.() },
   }, {
@@ -108,7 +114,7 @@ function coordinator(pi: Host, host: Context) {
       forget(key)
       return result
     },
-    async publish(key: string, name: string) {
+    async publish(key: string, name: string): Promise<string | undefined> {
       const run = runs.get(key)
       const source = run?.source ?? draftAt(key)
       if (!source) throw Error('Plan unavailable')
@@ -117,7 +123,7 @@ function coordinator(pi: Host, host: Context) {
       const title = readFileSync(source.path, 'utf8').split('\n')[0].replace(/^# +/, '') || basename(source.path)
       const displayed = access.get(source.cwd)
       return publish(source.cwd, key, delivery, name, title, async cwd => {
-        const latest = await githubAccess(cwd, true)
+        const latest = await sidebar.github.probe(cwd, true)
         if (!displayed || JSON.stringify(latest) !== JSON.stringify(displayed)) throw Error('GitHub destination changed. Refresh first.')
         return latest
       })
@@ -133,7 +139,7 @@ function coordinator(pi: Host, host: Context) {
       }
       return outcome
     },
-  }, () => !closed && ctx.isProjectTrusted())
+  }, () => !closed && ctx.isProjectTrusted(), project.directory, githubAccess)
   const { commands, changed } = sidebar
   const status = () =>
     ctx.ui.setStatus(
@@ -144,17 +150,21 @@ function coordinator(pi: Host, host: Context) {
     if (action === 'version') return generation + ':' + await reader.version()
     if (action === 'snapshot') return JSON.stringify(await localRows())
     const run = runs.get(path)
-    if (mutating || observerDone) throw Error('Coordinator busy')
+    if (mutating) throw Error('Coordinator busy')
+    if (action === 'chat' && text) {
+      const reply = run ? run.chat.send(text, undefined, true) : commands.askDraft(path, text)
+      observerChats.set(path, reply.then(() => {}, () => {}))
+      try { return await reply }
+      finally { observerChats.delete(path); changed() }
+    }
     let finish!: () => void
     observerDone = new Promise(resolve => { finish = resolve })
     try {
-      if (!run && action === 'chat' && text) return await commands.askDraft(path, text)
       if (!run) throw Error('Plan unavailable')
       if (action === 'pause') {
         await run.execution.pause()
         return 'Paused'
       }
-      if (action === 'chat' && text) return await run.chat.send(text, undefined, true)
       if (action.startsWith('steer ') && text) return await run.worker.steer(action.slice(6), text)
       throw Error('Use the coordinator window for this action')
     } finally {
@@ -234,19 +244,20 @@ function coordinator(pi: Host, host: Context) {
   function checkGitHub(cwd: string, fresh = false) {
     if (checking.has(cwd)) return
     checking.add(cwd)
-    void githubAccess(cwd, fresh).then(next => {
-      checking.delete(cwd)
+    void sidebar.github.probe(cwd, fresh).then(next => {
       if (closed || JSON.stringify(access.get(cwd)) === JSON.stringify(next)) return
       if (next) access.set(cwd, next)
       else access.delete(cwd)
       changed()
-    })
+    }).catch(error => {
+      if (!closed) ctx.ui.notify(clean(String(error)), 'error')
+    }).finally(() => checking.delete(cwd))
   }
   const reader = background(project, pool)
   let version: string | undefined
-  async function localRows() {
+  async function localRows(): Promise<{ rows: Row[]; version: string }> {
     const before = generation
-    const result = await reader.scan(runs, errors, access)
+    const result = await reader.scan(runs, errors, access, sidebar.snapshot)
     for (const cwd of result.checkouts) checkouts.add(cwd)
     return { rows: result.rows, version: before + ':' + result.version }
   }
@@ -313,10 +324,11 @@ function coordinator(pi: Host, host: Context) {
       if (driver.owner) for (const cwd of checkouts) checkGitHub(cwd, action === 'refresh')
       return
     }
-    if (mutating || observerDone) {
+    if (mutating || observerDone || (observerChats.has(key) && action !== 'pause' && !action.startsWith('steer '))) {
       ctx.ui.notify('Wait for the other window')
       return
     }
+    conversationKey = action.startsWith('steer ') ? undefined : key
     mutating = true
     try {
       if (!driver.owner) {

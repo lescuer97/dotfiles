@@ -8,7 +8,6 @@ import { sections } from './sections.ts'
 import type { Request, Result, Scan } from './refresh.ts'
 
 const project = projectFrom(workerData)
-const states = new Map<string, Awaited<ReturnType<typeof inspectExecution>>>()
 
 // Registered plans can belong to another linked checkout. Keep watching
 // them across a transient disappearance without running Git on every tick.
@@ -41,8 +40,7 @@ function scan({ runs, errors, access }: Scan): Result {
     const title = (markdown.split('\n')[0].replace(/^# +/, '') || basename(source.path)) +
       (source.cwd === project.root ? '' : ' · ' + basename(source.cwd))
     checkouts.add(source.cwd)
-    const run = runs.get(key)
-    const preview = run && { ...run, state: states.get(key)! }
+    const preview = runs.get(key)
     items.push(planItem(key, source, title, markdown, preview, errors.get(key), access.get(source.cwd)))
     errors.delete(key)
   }
@@ -59,12 +57,12 @@ function scan({ runs, errors, access }: Scan): Result {
 async function handle(request: Request) {
   if (request.type === 'version') return version()
   if (request.type === 'inspect') {
-    states.clear()
-    for (const key of request.keys) states.set(key, await inspectExecution(key))
-    return
+    const snapshot: Scan['runs'] = new Map()
+    for (const [key, run] of request.runs)
+      snapshot.set(key, { ...run, state: await inspectExecution(key) })
+    return snapshot
   }
-  try { return scan(request.data) }
-  finally { states.clear() }
+  return scan(request.data)
 }
 
 parentPort!.on('message', (request: Request) => {

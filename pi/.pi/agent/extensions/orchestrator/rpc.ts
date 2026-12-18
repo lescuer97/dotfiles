@@ -9,6 +9,7 @@ export function object(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? value as Record<string, unknown> : {}
 }
 
+export class Unconfirmed extends Error {}
 export class CapacityFull extends Error {}
 
 export async function call(bus: ParentBus, requestId: string, method: 'spawn' | 'status' | 'ping' | 'steer' | 'stop', params: object) {
@@ -18,7 +19,7 @@ export async function call(bus: ParentBus, requestId: string, method: 'spawn' | 
   try {
     return await new Promise<Record<string, unknown>>((resolve, reject) => {
       bus.signal?.throwIfAborted()
-      cancel = () => reject(Error('Pi session closed; reconcile before continuing'))
+      cancel = () => reject(new Unconfirmed('Pi session closed; reconcile before continuing'))
       bus.signal?.addEventListener('abort', cancel, { once: true })
       off = bus.on(`subagents:rpc:v1:reply:${requestId}`, value => {
         const reply = object(value)
@@ -34,7 +35,7 @@ export async function call(bus: ParentBus, requestId: string, method: 'spawn' | 
         const data = object(reply.data)
         resolve(method === 'ping' || method === 'stop' ? data : object(data.details))
       })
-      timer = setTimeout(() => reject(Error(`No ${method} receipt; reconcile reservation`)), 15000)
+      timer = setTimeout(() => reject(new Unconfirmed(`No ${method} receipt; reconcile reservation`)), 15000)
       bus.emit('subagents:rpc:v1:request', { version: 1, method, requestId, params })
     })
   } finally {

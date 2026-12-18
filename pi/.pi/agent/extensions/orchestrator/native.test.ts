@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { randomUUID } from 'node:crypto'
 import type { Attempt } from './binding.ts'
 import { observed, parseReport, responseFormat } from './native.ts'
-import { call } from './rpc.ts'
+import { call, Unconfirmed } from './rpc.ts'
 import orchestrator from './index.ts'
 
 const runId = randomUUID()
@@ -52,7 +52,7 @@ test('RPC preserves specialist restrictions and removes reply listeners on shutd
       controller.abort()
     },
   }, requestId, 'spawn', { agent: 'worker', ...options })
-  await assert.rejects(pending, /session closed/)
+  await assert.rejects(pending, error => error instanceof Unconfirmed && /session closed/.test(error.message))
   assert.ok(removed)
 })
 

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
@@ -5,6 +6,8 @@ import { DatabaseSync } from 'node:sqlite'
 
 type Handler = (path: string, action: string, message?: string) => Promise<string>
 const timeout = 120_000
+const chatTimeout = 195_000
+export const observerRequest = new AsyncLocalStorage<{ id: string; signal: AbortSignal }>()
 
 // The mailbox only carries transient RPCs, never execution state. An observer
 // belongs to one generation and cannot replay commands after a takeover.
@@ -27,19 +30,23 @@ export function connect(project: string, handle: Handler) {
     }
     mailbox = new DatabaseSync(join(project, 'observer.sqlite'))
     mailbox.exec('PRAGMA busy_timeout=250')
+    const supportsClaims = () => mailbox!.prepare('PRAGMA table_info(requests)').all().some(c => c.name === 'accepted')
     if (owner) {
       generation = randomUUID()
       mailbox.exec(`BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS driver (generation TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS requests (
           id TEXT PRIMARY KEY, generation TEXT, expires INTEGER, path TEXT,
-          action TEXT, message TEXT, result TEXT, error TEXT
+          action TEXT, message TEXT, result TEXT, error TEXT, accepted INTEGER DEFAULT 0
         );
         DELETE FROM requests;
         DELETE FROM driver;`)
+      if (!supportsClaims())
+        mailbox.exec('ALTER TABLE requests ADD COLUMN accepted INTEGER DEFAULT 0')
       mailbox.prepare('INSERT INTO driver VALUES (?)').run(generation)
       mailbox.exec('COMMIT')
     } else {
+      if (!supportsClaims()) throw Error('Reload the coordinator window first, then reconnect this observer.')
       const row = mailbox.prepare('SELECT generation FROM driver').get()
       if (!row) throw Error('Coordinator unavailable')
       generation = String(row.generation)
@@ -50,15 +57,18 @@ export function connect(project: string, handle: Handler) {
     throw error
   }
   const db = mailbox
-  const pending = new Map<string, { resolve(value: string): void; reject(error: Error): void; expires: number }>()
+  const pending = new Map<string, { resolve(value: string): void; reject(error: Error): void }>()
   let closed = false
-  let processing = false
+  const stop = new AbortController()
+  const busy = new Set<string>()
   const remove = db.prepare('DELETE FROM requests WHERE id=?')
   const offline = () => Error('Coordinator disconnected. Reconnect before continuing.')
-  const lookup = db.prepare('SELECT result,error FROM requests WHERE id=?')
-  const next = db.prepare('SELECT * FROM requests WHERE generation=? AND result IS NULL AND error IS NULL ORDER BY rowid LIMIT 1')
-  const finish = db.prepare('UPDATE requests SET result=?, error=? WHERE id=?')
-  async function poll() {
+  const lookup = db.prepare('SELECT result,error,expires FROM requests WHERE id=?')
+  const expire = db.prepare('DELETE FROM requests WHERE id=? AND expires<=? AND result IS NULL AND error IS NULL RETURNING accepted')
+  const waiting = db.prepare('SELECT * FROM requests WHERE generation=? AND accepted=0 AND expires>? ORDER BY rowid')
+  const accept = db.prepare('UPDATE requests SET accepted=1,expires=? WHERE id=? AND accepted=0 AND expires>?')
+  const finish = db.prepare('UPDATE requests SET result=?, error=? WHERE id=? AND expires>?')
+  function poll() {
     if (closed) return
     if (pending.size) {
       const connected = db.prepare('SELECT generation FROM driver').get()?.generation === generation
@@ -67,43 +77,60 @@ export function connect(project: string, handle: Handler) {
         if (!connected || !row) request.reject(offline())
         else if (row.error !== null) request.reject(Error(String(row.error)))
         else if (row.result !== null) request.resolve(String(row.result))
-        else if (request.expires <= Date.now()) request.reject(Error('Coordinator timed out. Inspect progress before retrying.'))
-        else continue
+        else {
+          // A concurrent claim extends a chat deadline. Only expire the row we actually delete.
+          if (Number(row.expires) > Date.now()) continue
+          const expired = expire.get(id, Date.now())
+          if (!expired) continue
+          request.reject(Error(expired.accepted
+            ? 'Request ' + id + ' unconfirmed. Inspect progress before retrying.'
+            : 'Request expired in queue. No action taken.'))
+        }
         pending.delete(id)
         remove.run(id)
       }
     }
-    if (!owner || processing) return
-    const row = next.get(generation)
-    if (!row) return
-    const id = String(row.id)
-    if (Number(row.expires) <= Date.now()) {
-      remove.run(id)
-      return
+    if (!owner) return
+    for (const row of waiting.all(generation, Date.now())) {
+      const action = String(row.action)
+      const lane = action === 'chat' ? 'chat:' + row.path :
+        action === 'snapshot' || action === 'version' ? 'read' : 'control'
+      if (busy.has(lane)) continue
+      const now = Date.now()
+      const expires = action === 'chat' ? now + chatTimeout : row.expires
+      if (!accept.run(expires, row.id, now).changes) continue
+      busy.add(lane)
+      const id = String(row.id)
+      const message = row.message === null ? undefined : String(row.message)
+      void deliver(id, String(row.path), action, message).catch(fail).finally(() => busy.delete(lane))
     }
-    processing = true
+  }
+  async function deliver(id: string, path: string, action: string, message?: string) {
     let result: string | null = null
     let failure: string | null = null
     try {
-      result = await handle(String(row.path), String(row.action), row.message === null ? undefined : String(row.message))
+      result = await observerRequest.run({ id, signal: stop.signal }, () => handle(path, action, message))
     } catch (error) {
       failure = String(error)
     }
     // Never invoke a handler twice if the reply write fails.
-    if (!closed) finish.run(result, failure, id)
-    processing = false
+    if (!closed) finish.run(result, failure, id, Date.now())
   }
-  const timer = setInterval(() => void poll().catch(() => {
+  function fail() {
     // A mailbox failure must never release the lease while agents still run.
     clearInterval(timer)
     for (const request of pending.values()) request.reject(offline())
     pending.clear()
     failed = true
-  }), 150)
+  }
+  const timer = setInterval(() => {
+    try { poll() } catch { fail() }
+  }, 150)
   let failed = false
   function close() {
     if (closed) return
     closed = true
+    stop.abort()
     clearInterval(timer)
     try {
       for (const request of pending.values()) request.reject(offline())
@@ -121,7 +148,7 @@ export function connect(project: string, handle: Handler) {
     const expires = Date.now() + timeout
     db.prepare('INSERT INTO requests(id,generation,expires,path,action,message) VALUES (?,?,?,?,?,?)')
       .run(id, generation, expires, path, action, message ?? null)
-    return new Promise((resolve, reject) => pending.set(id, { resolve, reject, expires }))
+    return new Promise((resolve, reject) => pending.set(id, { resolve, reject }))
   }
   return { owner, request, close }
 }

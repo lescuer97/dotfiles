@@ -1,3 +1,4 @@
+import { Worker } from 'node:worker_threads'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, renameSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -5,12 +6,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Component, TUI, TuiMouseEvent } from '@earendil-works/pi-tui'
-import { git } from './binding.ts'
+import { bindPlan, git, reviewPlan } from './binding.ts'
 import type { Context } from './host.ts'
-import { show } from './panel.ts'
+import { show, type Run } from './panel.ts'
 import { Pool } from './pool.ts'
 import { projectAt, projectFrom } from './project.ts'
-import { background } from './refresh.ts'
+import { testCheckout } from './test-fixture.ts'
+import { background, type Request } from './refresh.ts'
 
 test('manual refresh leaves click and keyboard navigation live during a blocked Git read', async t => {
   const temp = realpathSync(mkdtempSync(join(tmpdir(), 'pi-refresh-')))
@@ -21,7 +23,8 @@ test('manual refresh leaves click and keyboard navigation live during a blocked 
   const project = projectFrom({...projectAt(cwd).paths, directory:join(temp, 'runs')})
   const folder = join(cwd, '.scratch', 'demo')
   mkdirSync(folder, {recursive:true})
-  const reader = background(project, new Pool())
+  const pool = new Pool()
+  const reader = background(project, pool)
   const busy = join(temp, 'busy')
   const release = join(temp, 'release')
   t.after(async () => {
@@ -56,7 +59,7 @@ PATH="${original}" exec git "$@"
     {id:'other', label:'Other', details:['other details']},
   ]
   const page = show(ctx, rows, {}, undefined, async () => {
-    const next = await reader.scan(new Map(), new Map(), new Map())
+    const next = await reader.scan(new Map(), new Map(), new Map(), async () => new Map())
     finished = true
     return [...rows, ...next.rows]
   })
@@ -72,7 +75,7 @@ PATH="${original}" exec git "$@"
   assert.match(render(), /refresh details/)
   view.handleMouse!({type:'click',button:'left',x:8,y:2} as TuiMouseEvent)
   assert.match(render(), /other details/)
-  assert.equal(finished, false)
+  assert.equal(await pool.enqueue(async () => finished), false)
   writeFileSync(release, '')
   await reader.version()
   assert.match(render(), /Find records/)
@@ -84,7 +87,7 @@ PATH="${original}" exec git "$@"
   const path = join(cwd, 'external.md')
   const source = { cwd, path }
   writeFileSync(path, '# Outside scratch')
-  const scan = () => reader.scan(new Map(), new Map(), new Map())
+  const scan = () => reader.scan(new Map(), new Map(), new Map(), async () => new Map())
   project.save(source)
   const initial = await scan()
   assert.equal(await reader.version(), initial.version)
@@ -95,4 +98,39 @@ PATH="${original}" exec git "$@"
   renameSync(path + '.bak', path)
   assert.notEqual(await reader.version(), missing.version)
   assert.ok((await scan()).rows.some(row => row.label.includes('Outside scratch')))
+})
+
+test('snapshot batches detached states and discards results after plan removal', async t => {
+  const { temp, cwd } = testCheckout(t)
+  const project = projectFrom({ ...projectAt(cwd).paths, directory: join(temp, 'runs') })
+  const reader = background(project, new Pool())
+  t.after(() => reader.close())
+  const runs = new Map<string, Run>()
+  for (const id of ['one', 'two']) {
+    const source = { cwd, path: join(cwd, id + '.md') }
+    writeFileSync(source.path, '# ' + id + '\n## WP1 — Search\n- [ ] T1 — Find records\n  - Done when: visible\n')
+    project.save(source)
+    const directory = project.location(source)
+    const plan = reviewPlan(source)
+    await bindPlan(directory, source, plan.fingerprint)
+    runs.set(directory, { directory, plan, source, started: false } as Run)
+  }
+  const [first, second] = [...runs.keys()]
+  await assert.rejects(reader.snapshot(new Map([[second, runs.get(first)!]])), /membership/)
+  const messages = t.mock.method(Worker.prototype, 'postMessage')
+  const rows = await reader.scan(runs, new Map(), new Map(), async () => {
+    const snapshot = await reader.snapshot(runs)
+    if (runs.size === 2) {
+      assert.deepEqual([...snapshot.keys()], [first, second])
+      snapshot.get(second)!.state.paused = true
+      runs.delete(first)
+      renameSync(join(first, 'source.json'), join(first, 'archived.json'))
+    } else assert.equal(snapshot.get(second)!.state.paused, false)
+    return snapshot
+  })
+  const actions = messages.mock.calls.map(c => c.arguments[0] as Request)
+  assert.deepEqual(actions.flatMap(req => req.type === 'inspect' ? [[...req.runs.keys()]] : []),
+    [[first, second], [second]])
+  assert.equal(rows.rows.some(r => r.id.startsWith(first)), false)
+  assert.equal(rows.rows.some(r => r.id.startsWith(second)), true)
 })

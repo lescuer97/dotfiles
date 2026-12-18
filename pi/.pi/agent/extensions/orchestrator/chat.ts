@@ -1,16 +1,19 @@
 import { execFile } from 'node:child_process'
+import { observerRequest } from './driver.ts'
 import { randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { call, object, type ParentBus } from './rpc.ts'
+import { call, object, Unconfirmed, type ParentBus } from './rpc.ts'
 
 // Only the coordinator writes this transcript. Specialist launch and control
 // remain on the parent event bus. Chat has no tools or project extensions.
 const transcript = (directory: string) => join(directory, 'conversation.jsonl')
 
 export function record(directory: string, role: string, text: string) {
+  const request = observerRequest.getStore()
+  if (request?.signal.aborted) return
   mkdirSync(directory, { recursive: true, mode: 0o700 })
-  appendFileSync(transcript(directory), JSON.stringify({ role, text, at: Date.now() }) + '\n', { mode: 0o600 })
+  appendFileSync(transcript(directory), JSON.stringify({ role, text, at: Date.now(), requestId: request?.id }) + '\n', { mode: 0o600 })
 }
 
 export function history(directory: string): string[] {
@@ -28,7 +31,7 @@ function respond(cwd: string, system: string, input: string, directory?: string)
     const child = execFile('pi', [
       '--print', '--no-tools', '--no-mcp', '--no-extensions', '--no-skills', '--no-context-files',
       '--no-prompt-templates', '--no-approve', '--system-prompt', system, ...session,
-    ], { cwd, timeout: 180000, maxBuffer: 2 ** 20 }, (error, stdout) => {
+    ], { cwd, signal: observerRequest.getStore()?.signal, timeout: 180000, maxBuffer: 2 ** 20 }, (error, stdout) => {
       if (error || !stdout.trim()) return reject(Error('Pi chat failed. Check Pi authentication and model settings.'))
       resolve(stdout.trim().replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '?'))
     })
@@ -129,7 +132,7 @@ export async function steer(bus: ParentBus, directory: string, runId: string, me
           (receipt.deliveryStatus === 'queued' && (state === 'pending' || state === 'scheduled'))
       })
     if (receipt.sourceRunId !== runId || receipt.replacementRunId || (receipt.state !== 'delivered' && !queued)) {
-      throw Error('Guidance unconfirmed. Inspect the agent before retrying.')
+      throw new Unconfirmed('Guidance unconfirmed. Inspect the agent before retrying.')
     }
     state = queued ? 'queued' : 'delivered'
     return state

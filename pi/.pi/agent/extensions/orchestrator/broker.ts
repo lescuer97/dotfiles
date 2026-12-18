@@ -1,7 +1,11 @@
 import { ServiceBroker, type Context } from 'moleculer'
 import { formatComment } from './comment.ts'
 import { serialQueue } from './pool.ts'
-import { object } from './rpc.ts'
+import { object, Unconfirmed } from './rpc.ts'
+import { observerRequest } from './driver.ts'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { randomUUID } from 'node:crypto'
+import { basename } from 'node:path'
 
 const local = { logger: false, internalServices: false, skipProcessEventRegistration: true } as const
 
@@ -12,15 +16,48 @@ type Client<T extends Handlers> = {
   [K in keyof T]: (...args: Parameters<T[K]>) => Promise<Awaited<ReturnType<T[K]>>>
 }
 
-export function services(broker: ServiceBroker, available: () => boolean) {
+type Command = {
+  requestId: string
+  parentId?: string
+  actor: 'operator' | 'observer' | 'scheduler' | 'worker' | 'editor'
+  target: string
+  action: string
+}
+export type Receipt = Command & { outcome: 'completed' | 'rejected' | 'failed' | 'unconfirmed' }
+export const commandContext = new AsyncLocalStorage<Command>()
+
+// Only trusted local code supplies identity. Never retain arguments, results or
+// raw errors here. Recoverable effects keep their evidence in the owning run.
+async function invoke<T>(broker: ServiceBroker, target: string, action: string, available: () => boolean,
+  handle: () => T) {
+  const parent = commandContext.getStore()
+  const observer = observerRequest.getStore()
+  const actor = action === 'scheduler.dispatch' ? 'scheduler' : action === 'worker.native' ? 'worker'
+    : action.startsWith('orchestrator.') ? 'editor' : parent?.actor ?? (observer ? 'observer' : 'operator')
+  const command: Command = { requestId: randomUUID(), parentId: parent?.requestId ?? observer?.id, actor, target: basename(target), action }
+  let outcome: Receipt['outcome'] = 'rejected'
+  try {
+    if (!broker.started || !available()) throw Error('Coordinator unavailable')
+    outcome = 'failed'
+    const result = await commandContext.run(command, handle)
+    outcome = 'completed'
+    return result
+  } catch (error) {
+    if (error instanceof Unconfirmed) outcome = 'unconfirmed'
+    throw error
+  } finally {
+    // A diagnostic listener must not turn a committed effect into a retry.
+    try { broker.localBus.emit('command.receipt', { ...command, outcome }) }
+    catch { /* The owning transaction retains recovery evidence. */ }
+  }
+}
+
+export function services(broker: ServiceBroker, available: () => boolean, target = broker.nodeID) {
   return function register<T extends Handlers>(name: string, handlers: T): Client<T> {
     const actions: Record<string, (ctx: Context<{ args: unknown[] }>) => unknown> = {}
     const client: Handlers = {}
     for (const [key, handle] of Object.entries(handlers)) {
-      actions[key] = ctx => {
-        if (!available()) throw Error('Coordinator unavailable')
-        return handle(...ctx.params.args)
-      }
+      actions[key] = ctx => invoke(broker, target, name + '.' + key, available, () => handle(...ctx.params.args))
       client[key] = async (...args) => {
         if (!broker.started) throw Error('Coordinator unavailable')
         return broker.call(name + '.' + key, { args })
@@ -55,7 +92,7 @@ export function createBroker(orchestratorId: string, checkout: (packageId?: stri
       },
       comment(ctx: Context) {
         // Serialize the lookup as well as the append to preserve arrival order.
-        return enqueue(async () => {
+        return invoke(broker, orchestratorId, 'orchestrator.comment', () => true, () => enqueue(async () => {
           check(ctx.params)
           const { packageId } = object(ctx.params)
           if (packageId !== undefined && (typeof packageId !== 'string' || !/^WP[1-9]\d*$/.test(packageId)))
@@ -67,7 +104,7 @@ export function createBroker(orchestratorId: string, checkout: (packageId?: stri
           draft.text += suffix
           broker.localBus.emit('draft.append', suffix)
           return { accepted: true }
-        })
+        }))
       },
     },
   })
@@ -78,22 +115,25 @@ export type ChatDraft = ReturnType<typeof createBroker>['draft']
 
 // Private to this dashboard, including before a plan has a run broker.
 // Never register UI capabilities on the editor socket.
-export function sidebarBus<T, P extends Handlers>(handlers: {
+export function sidebarBus<T, S, P extends Handlers>(handlers: {
   menu(): Promise<T>
+  snapshot(): Promise<S>
   version(): Promise<string>
   action(action: string, key: string): Promise<void | boolean>
   remote(path: string, action: string, message?: string): Promise<string>
   changed(): void
-}, project: P, available: () => boolean) {
+}, project: P, available: () => boolean, target: string, probe: typeof import('./github-access.ts').githubAccess) {
   const broker = new ServiceBroker({ ...local })
-  const { changed, ...requests } = handlers
-  const register = services(broker, available)
+  const { changed, snapshot, ...requests } = handlers
+  const register = services(broker, available, target)
+  const plan = register('plan', { snapshot })
+  const github = register('github', { probe })
   const sidebar = register('sidebar', requests)
   const commands = register('project', project)
   broker.localBus.on('sidebar.changed', changed)
   const ready = broker.start()
   return {
-    ...sidebar, commands, ready,
+    ...sidebar, commands, ready, github, snapshot: plan.snapshot,
     changed: () => broker.localBus.emit('sidebar.changed'),
     async close() { await ready; await broker.stop() },
   }
