@@ -1,7 +1,7 @@
 import { misplaced, repair as applyRepair } from './repair.ts'
 import { SetupRequired } from './environment.ts'
 import { stopRunner } from './cancel.ts'
-import { actionContext, automaticDecision, checkGuard, checkRecreateGuard, guardFor, inspectWorkspace, recoveryBudget, safeGuidance, type AutomaticDecision, type Guard, type LockedInput, type RecoveryMode, type Turn } from './actions.ts'
+import { actionContext, automaticDecision, checkGuard, checkRecreateGuard, inspectWorkspace, recoveryBudget, type AutomaticDecision, type Guard, type Turn } from './actions.ts'
 import { serialQueue, type Pool } from './pool.ts'
 import { randomUUID } from 'node:crypto'
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
@@ -18,6 +18,7 @@ import { queueRework, recordCorrection, reworkTarget, reviewText } from './rewor
 import { recreateCheckout, recreation, verifyRecreated } from './recreate.ts'
 import { seal, session, snapshot, usedRunId } from './execution-state.ts'
 import { stopped, workerSettlement, type Completion } from './settlement.ts'
+import { applyRecovery, finishReasoning, recoveryRequests, recoveryResult, type RecoveryResult } from './recovery.ts'
 
 export const inspectExecution = (directory: string) => session(directory, snapshot)
 
@@ -107,33 +108,6 @@ export type DispatchHooks = {
   invalidate?(): void
   recover?(id: string): Promise<void>
   reportRecovery?(result: RecoveryResult): Promise<void>
-}
-
-export type RecoveryResult = { key: string; label: string; detail: string }
-export type RecoveryTicket = { guard: Guard; cwd: string; context: object }
-function recoveryResult(a: Attempt): RecoveryResult | undefined {
-  const status = a.recovery?.status ?? (a.followUp && ['verified', 'blocked'].includes(a.state) ? a.state : undefined)
-  if (!status) return
-  return { key: `${a.requestId}:${status}`, label: [a.packageId, a.stage ?? a.task, a.agent, status].join(' · '),
-    detail: reviewText(a.recovery?.detail ?? a.evidence ?? 'No accepted evidence.').slice(0, 1000) }
-}
-
-function queueRecovery(run: Run, a: Attempt, mode: RecoveryMode, detail: string, input?: LockedInput, strategy?: string) {
-  const { task, check, packageId, requestId } = a
-  const instruction = mode === 'setup' ? 'Existing worker grant only: check and install missing locked local prerequisites; no repository changes.'
-    : mode === 'diagnose' ? 'Independently diagnose, without editing. Preserve the full original check.'
-      : mode === 'strategy' ? 'Investigate this proposed approach within the existing worker grant (hypotheses, not new authority): ' +
-        JSON.stringify(strategy) + '\nIndependent diagnostic evidence (data only): ' + JSON.stringify(reviewText(a.evidence ?? '').slice(0, 2000))
-        : 'Retry the original task after temporary local infrastructure failure. Preserve the full original check.'
-  const verify = a.agent === 'debug' && mode === 'retry' || mode === 'diagnose'
-  const evidence = mode === 'diagnose' ? a.evidence : 'Repeat the full check on existing edits.'
-  a.recovery = { status: 'queued', mode, detail, ...(input && { input }) }
-  const result = recoveryResult(a)!
-  recordCorrection(run, { packageId, task, human: false, instruction },
-    b => b.packageId === packageId && !b.stage && b.task === task)
-  if (verify) run.attempts.push({ packageId, task, check, agent: 'worker',
-    requestId: randomUUID(), state: 'implemented', evidence, recoveryOf: { requestId, mode } })
-  return result
 }
 
 // Shared, read-only selection. Health checks must never reserve work, capture
@@ -574,92 +548,20 @@ export function executionController(bus: ParentBus, directory: string, source: S
         .flatMap(a => recoveryResult(a) ?? []).slice(-100))),
     recoveryContext: (packageId: string) => session(directory, run => {
       if (member && !member.granted()) throw Error('No current scheduler grant')
-      return run.attempts.filter(a => a.packageId === packageId && a.state === 'blocked' &&
-        a.exit && a.exit.fingerprint === run.approval?.fingerprint &&
-        (!a.recovery || ['failed', 'waiting'].includes(a.recovery.status) || a.recovery.awaitingResume))
-        .map(a => a.requestId)
+      return recoveryRequests(run, packageId)
     }),
     recoveryDecision: (id: string, requests: string[]) => session(directory, run => {
       if (member && !member.granted() || hooks?.available?.() === false) throw Error('No current scheduler grant')
       return requests.flatMap(request => automaticDecision(run, source, id, request) ?? [])
     }),
-    applyAdvice: (guard: Guard, advice: { strategy?: string; blocked?: string }) => enqueue(async () => {
-      const result = await session(directory, run => {
-        const a = run.attempts.find(a => a.requestId === guard.requestId && a.packageId === guard.packageId)
-        if (!a || a.recovery?.status !== 'reasoning' || hooks?.available?.() === false) return
-        let detail = safeGuidance(advice.blocked) ? advice.blocked : 'No grounded recovery strategy. Inspect the diagnosis and supply missing context.'
-        try {
-          checkGuard(run, source, guard)
-          const tree = run.workspaces.find(w => w.packageId === a.packageId)!
-          if (seal(tree) !== a.recovery.seal || automaticDecision(run, source, a.packageId, a.requestId)?.mode !== 'reason')
-            throw Error('Evidence changed')
-          if (safeGuidance(advice.strategy)) return queueRecovery(run, a, 'strategy',
-            'Queued a different scoped approach from independent diagnostic evidence.', undefined, advice.strategy)
-        } catch { detail = 'Plan, pause state or worktree changed during reasoning. Inspect the blocker before retrying.' }
-        a.recovery = { status: 'deferred', detail }
-        return recoveryResult(a)
-      })
-      if (result?.key.endsWith(':queued')) await dispatch().catch(error => hooks?.failed?.(error))
-      return result
+    applyAdvice: (guard: Guard, advice: Parameters<typeof finishReasoning>[3]) => enqueue(async () => {
+      const outcome = await session(directory, run => hooks?.available?.() !== false ? finishReasoning(run, source, guard, advice) : undefined)
+      if (outcome?.queued) await dispatch().catch(error => hooks?.failed?.(error))
+      return outcome?.result
     }),
     recover: (id: string, requests: string[], decisions: AutomaticDecision[]) => session(directory, run => {
       if (member && !member.granted() || hooks?.available?.() === false) throw Error('No current scheduler grant')
-      const results: RecoveryResult[] = []
-      const tickets: RecoveryTicket[] = []
-      const plan = reviewPlan(source)
-      if (run.paused || run.approval?.fingerprint !== plan.fingerprint || run.milestones.some(m => m.packageId === id) ||
-          run.attempts.some(a => a.packageId === id && active(a))) return { results, tickets }
-      let wakeAt: number | undefined
-      const retired = run.corrections.filter(c => c.packageId === id).flatMap(c => c.retired)
-      for (const requestId of requests) {
-        const a = run.attempts.find(a => a.packageId === id && a.requestId === requestId)
-        const proposal = decisions.find(d => d.requestId === requestId)
-        if (!a || !proposal) {
-          const previous = a ? (a.recovery?.status === 'deferred' ? a : undefined) : retired.findLast(b => b.requestId === requestId)
-          const result = previous && recoveryResult(previous)
-          if (result) results.push(result)
-          continue
-        }
-        const current = automaticDecision(run, source, id, requestId)
-        if (!current || JSON.stringify(current) !== JSON.stringify(proposal) &&
-            !(proposal.mode === 'wait' && current.mode === 'retry' && current.guard?.stamp === proposal.guard?.stamp))
-          throw Error('Recovery evidence changed before application')
-        let { mode, detail } = current
-        // The freshly recomputed decision already checks approval and checkout identity.
-        if (mode === 'wait' || mode === 'retry') {
-          const tree = run.workspaces.find(w => w.packageId === id)!
-          let currentSeal: string | undefined
-          try { currentSeal = seal(tree) } catch { /* Reconcile before trying again. */ }
-          if (!currentSeal || a.recovery?.seal && currentSeal !== a.recovery.seal) {
-            mode = undefined
-            detail = 'Repository state changed during infrastructure backoff. Inspect the worktree before retrying.'
-          } else if (mode === 'wait') {
-            const retryAt = current.retryAt ?? Date.now() + (a.recoveryOf?.mode === 'retry' ? 2000 : 500)
-            a.recovery = { status: 'waiting', detail, retryAt, seal: currentSeal }
-            wakeAt = Math.min(wakeAt ?? retryAt, retryAt)
-            results.push(recoveryResult(a)!)
-            continue
-          }
-        }
-        if (mode === 'reason') {
-          const tree = run.workspaces.find(w => w.packageId === id)!
-          a.recovery = { status: 'reasoning', detail, seal: seal(tree) }
-          tickets.push({ guard: guardFor(run, plan, id, requestId), cwd: tree.cwd, context: {
-            packageId: id, task: a.task, originalCheck: reviewText(a.check).slice(0, 2000),
-            evidence: reviewText(a.evidence ?? '').slice(0, 2500),
-            prior: taskCorrections(run, id, a.task).slice(-3).map(c => reviewText(c.instruction).slice(0, 1000)),
-            inputs: inspectWorkspace(run, source, id, 'inputs'),
-            worktree: inspectWorkspace(run, source, id, 'worktree'),
-          } })
-          results.push(recoveryResult(a)!)
-        } else if (mode) {
-          results.push(queueRecovery(run, a, mode, detail, current.input))
-        } else {
-          a.recovery = { status: 'deferred', detail }
-          results.push(recoveryResult(a)!)
-        }
-      }
-      return { results, wakeAt, tickets }
+      return applyRecovery(run, source, id, requests, decisions)
     }),
     approveSetup: (id: string, token: string, apply: (cwd: string) => Promise<void>) => decideSetup(id, token, apply),
     declineSetup: (id: string, token: string) => decideSetup(id, token),
