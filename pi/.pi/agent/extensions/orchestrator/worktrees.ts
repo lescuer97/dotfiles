@@ -1,10 +1,7 @@
 import { existsSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
-import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
-import { createRegistry } from '@earendil-works/pi-durable'
-import { integrationBase, git, mergePrerequisites, reviewPlan, runDoc, type Source, type Workspace } from './binding.ts'
+import { integrationBase, git, mergePrerequisites, reviewPlan, withRun, type Source, type Workspace } from './binding.ts'
 import { integration, ownsCheckout } from './integration.ts'
-import { withCoordinator } from './durable.ts'
 
 export class PendingMerges extends Error {}
 
@@ -33,10 +30,9 @@ export function pinnedClean(project: string, tree: Workspace) {
 // Only call after authorizing local worktree creation. Pin the target commit seen
 // by the caller; never merge, switch, reset, prune or adopt an unrecorded tree.
 export async function provisionWorkspace(directory: string, source: Source, packageId: string, expectedBase: string, verifiedMerges?: ReadonlySet<string>): Promise<Workspace> {
-  return withCoordinator(directory, createRegistry(), async harness => {
-    const root = await harness.root(context)
+  return withRun(directory, async (commit, readSnapshot) => {
     const plan = reviewPlan(source)
-    const run = await harness.snapshot(runDoc, root.id, context)
+    const run = await readSnapshot()
     if (run?.approval?.fingerprint !== plan.fingerprint) throw Error('Unapproved plan or changed checkout')
     const pkg = plan.packages.find(p => p.id === packageId)
     if (!pkg) throw Error('Unknown work package')
@@ -75,10 +71,9 @@ export async function provisionWorkspace(directory: string, source: Source, pack
       } catch {
         throw Error('Cannot advance ' + packageId + ' to reviewed prerequisites. Inspect overlapping edits in ' + existing.cwd + ' before resuming.')
       }
-      await root.commit(async tx => {
-        const state = await tx.doc(runDoc, root.id)
+      await commit(state => {
         state.workspaces.find(w => w.packageId === packageId)!.base = base
-      }, context)
+      })
       return { ...existing, base }
     }
     const slug = pkg.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 60).replace(/^-|-$/g, '')
@@ -95,10 +90,7 @@ export async function provisionWorkspace(directory: string, source: Source, pack
     const gitDir = realpathSync(git(cwd, 'rev-parse', '--absolute-git-dir'))
     const workspace = { packageId, cwd, branch, base, gitDir }
     checkWorkspace(plan.cwd, workspace)
-    await root.commit(async tx => {
-      const state = await tx.doc(runDoc, root.id)
-      state.workspaces.push(workspace)
-    }, context)
+    await commit(state => { state.workspaces.push(workspace) })
     return workspace
   })
 }

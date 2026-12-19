@@ -89,10 +89,10 @@ export type Run = History & {
 }
 
 export function currentException(run: Run, packageId: string, task: string, check: string) {
-  const receipt = run.retries.findLast(r => r.task === task && r.retired.some(a =>
-    a.packageId === packageId && a.check === check && (a.verificationException || a.restoresFullCheck)))
-  return receipt?.retired.findLast(a => a.packageId === packageId && a.check === check &&
-    (a.verificationException || a.restoresFullCheck))?.verificationException
+  const matches = (a: Attempt) => a.packageId === packageId && a.check === check &&
+    (a.verificationException || a.restoresFullCheck)
+  const receipt = run.retries.findLast(r => r.task === task && r.retired.some(matches))
+  return receipt?.retired.findLast(matches)?.verificationException
 }
 
 // Detach durable proxies before replacing attempts. The last receipt supplies retry guidance.
@@ -110,6 +110,19 @@ export const runDoc = defineDoc<Run>({
   }),
   checkpointWhen: () => true,
 })
+
+export type CommitRun = <T>(job: (run: Run) => T | Promise<T>) => Promise<T>
+
+// Keep the coordinator lock across snapshots, commits and any work between them.
+export function withRun<T>(directory: string, job: (
+  commit: CommitRun, readSnapshot: () => Promise<Readonly<Run> | undefined>,
+) => Promise<T>) {
+  return withCoordinator(directory, createRegistry(), async harness => {
+    const root = await harness.root(context)
+    const commit: CommitRun = change => root.commit(async tx => change(await tx.doc(runDoc, root.id)), context)
+    return job(commit, () => harness.snapshot(runDoc, root.id, context))
+  })
+}
 
 export function git(cwd: string, ...args: string[]) {
   return execFileSync('git', ['--no-replace-objects', ...args], { cwd, encoding: 'utf8', stdio: 'pipe' }).trimEnd()
@@ -169,17 +182,13 @@ export function reviewPlan(source: Source) {
 
 // The parent supplies the digest shown to the user, never a freshly inferred approval.
 export async function bindPlan(directory: string, source: Source, approvedFingerprint: string) {
-  return withCoordinator(directory, createRegistry(), async harness => {
-    const root = await harness.root(context)
-    return root.commit(async tx => {
-      const run = await tx.doc(runDoc, root.id)
-      const { cwd, path, fingerprint, markdown } = readPlanFile(source)
-      parsePlan(markdown)
-      if (fingerprint !== approvedFingerprint || (run.approval && run.approval.fingerprint !== fingerprint)) {
-        throw Error('Plan or checkout changed: reconcile before dispatch')
-      }
-      if (!run.approval) run.revisions.push({ markdown, fingerprint, retired: [], rounds: [], corrections: [], retries: [] })
-      run.approval ??= { cwd, path, fingerprint }
-    }, context)
-  })
+  return withRun(directory, commit => commit(run => {
+    const { cwd, path, fingerprint, markdown } = readPlanFile(source)
+    parsePlan(markdown)
+    if (fingerprint !== approvedFingerprint || (run.approval && run.approval.fingerprint !== fingerprint)) {
+      throw Error('Plan or checkout changed: reconcile before dispatch')
+    }
+    if (!run.approval) run.revisions.push({ markdown, fingerprint, retired: [], rounds: [], corrections: [], retries: [] })
+    run.approval ??= { cwd, path, fingerprint }
+  }))
 }

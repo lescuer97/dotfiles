@@ -20,29 +20,7 @@ import { createHash } from 'node:crypto'
 import { lstatSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { recreateCheckout, recreation, verifyRecreated } from './recreate.ts'
-
-async function session<T>(directory: string, fn: (run: Run) => T | Promise<T>) {
-  return withCoordinator(directory, createRegistry(), async harness => {
-    const root = await harness.root(context)
-    return root.commit(async tx => {
-      const run = await tx.doc(runDoc, root.id)
-      if (!run.approval) throw Error('Plan not bound')
-      return fn(run)
-    }, context)
-  })
-}
-
-// Durable returns proxies. Detach the public state before leaving the transaction.
-function snapshot({ paused, attempts, milestones, workspaces, corrections, retries, rounds, documentApi }: Run) {
-  const state = { paused, attempts, milestones, workspaces, corrections, retries, ...(documentApi && { documentApi }),
-    reviews: rounds.map(r => ({ packageId: r.packageId, round: r.number, stale: !!r.stale, drafted: !!r.draft, digest: r.snapshot?.digest,
-      ...(r.issue && { issue: r.issue }),
-      ...(r.recheckTasks && { reworking: true as const }),
-      ...(r.confirmedCorrection && { hasConfirmedCorrection: true as const }),
-      ...(r.noChange && { noChange: true as const }) })),
-  }
-  return JSON.parse(JSON.stringify(state)) as typeof state
-}
+import { seal, session, snapshot, usedRunId } from './execution-state.ts'
 
 export const inspectExecution = (directory: string) => session(directory, snapshot)
 
@@ -159,16 +137,6 @@ function queueRecovery(run: Run, a: Attempt, mode: RecoveryMode, detail: string,
   if (verify) run.attempts.push({ packageId, task, check, agent: 'worker',
     requestId: randomUUID(), state: 'implemented', evidence, recoveryOf: { requestId, mode } })
   return result
-}
-
-function seal(tree: Workspace) {
-  return createHash('sha256').update(JSON.stringify([
-    git(tree.cwd, 'rev-parse', 'HEAD'), git(tree.cwd, 'diff', '--cached', '--raw', '--no-abbrev'),
-    reviewPaths(tree).all.map(path => {
-      const stat = lstatSync(join(tree.cwd, path), { bigint: true, throwIfNoEntry: false })
-      return [path, stat && [stat.ino, stat.size, stat.mode, stat.mtimeNs, stat.ctimeNs].map(String)]
-    }),
-  ])).digest('hex')
 }
 
 function progress(tree: Workspace) {
@@ -353,14 +321,6 @@ function next(directory: string, run: Run, source: Source, limit: number, ready?
         ...(recoveryOf.input && { input: recoveryOf.input }) } }) }
     return reserve(tree.cwd, attempt, task)
   }
-}
-
-export function usedRunId(run: Run, id: string, exceptRequest?: string) {
-  const match = (a: Attempt) => a.runId === id
-  const archived = (history: Pick<Run, 'retries' | 'corrections'>) =>
-    history.retries.some(r => r.retired.some(match)) || history.corrections.some(c => c.retired.some(match))
-  return run.attempts.some(a => a.requestId !== exceptRequest && match(a)) || archived(run) ||
-    run.revisions.some(r => r.retired.some(match) || archived(r))
 }
 
 // One pass per start or completion event. A reservation consumes a slot before

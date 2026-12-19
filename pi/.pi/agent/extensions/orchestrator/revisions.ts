@@ -1,9 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
-import { createRegistry } from '@earendil-works/pi-durable'
-import { active, readPlanFile, runDoc, type Run, type Source } from './binding.ts'
-import { withCoordinator } from './durable.ts'
+import { active, readPlanFile, withRun, type Run, type Source } from './binding.ts'
 import { parsePlan } from './plan.ts'
 
 function impact(run: Run, before: string, after: string) {
@@ -43,9 +40,8 @@ function impact(run: Run, before: string, after: string) {
 
 export async function revise(directory: string, source: Source, markdown: string): Promise<void> {
   const disk = readPlanFile(source)
-  await withCoordinator(directory, createRegistry(), async harness => {
-    const root = await harness.root(context)
-    const run = await harness.snapshot(runDoc, root.id, context)
+  await withRun(directory, async (commit, readSnapshot) => {
+    const run = await readSnapshot()
     const prior = run?.revisions.at(-1)
     if (!run || !prior || run.approval?.fingerprint !== prior.fingerprint || disk.digest(prior.markdown) !== prior.fingerprint) {
       throw Error('No matching revision for this checkout. Restore the original checkout and approved plan first.')
@@ -62,8 +58,7 @@ export async function revise(directory: string, source: Source, markdown: string
       writeFileSync(temp, markdown, { flag: 'wx', mode: statSync(disk.file).mode & 0o777 })
       try { renameSync(temp, disk.file) } catch (error) { unlinkSync(temp); throw error }
     }
-    await root.commit(async tx => {
-      const state = await tx.doc(runDoc, root.id)
+    await commit(state => {
       if (readPlanFile(source).fingerprint !== fingerprint) throw Error('Plan changed before approval')
       const retired = run.attempts.filter(a => a.stage ? packages.has(a.packageId) : tasks.has(a.task))
       const rounds = run.rounds.filter(r => packages.has(r.packageId))
@@ -78,6 +73,6 @@ export async function revise(directory: string, source: Source, markdown: string
       state.revisions.push({ markdown, fingerprint, retired, rounds, corrections, retries })
       state.approval!.fingerprint = fingerprint
       state.paused = true
-    }, context)
+    })
   })
 }

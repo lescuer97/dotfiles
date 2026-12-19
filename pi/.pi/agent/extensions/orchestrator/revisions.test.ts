@@ -8,7 +8,7 @@ import { createRegistry } from '@earendil-works/pi-durable'
 import { bindPlan, reviewPlan, runDoc } from './binding.ts'
 import { withCoordinator } from './durable.ts'
 import { editPlan } from './edit.ts'
-import { usedRunId } from './scheduler.ts'
+import { usedRunId } from './execution-state.ts'
 import { revise } from './revisions.ts'
 
 test('plan revision protects external edits and keeps unrelated evidence', async t => {
