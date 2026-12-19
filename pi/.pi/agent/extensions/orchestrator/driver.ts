@@ -30,23 +30,19 @@ export function connect(project: string, handle: Handler) {
     }
     mailbox = new DatabaseSync(join(project, 'observer.sqlite'))
     mailbox.exec('PRAGMA busy_timeout=250')
-    const supportsClaims = () => mailbox!.prepare('PRAGMA table_info(requests)').all().some(c => c.name === 'accepted')
     if (owner) {
       generation = randomUUID()
       mailbox.exec(`BEGIN IMMEDIATE;
-        CREATE TABLE IF NOT EXISTS driver (generation TEXT PRIMARY KEY);
-        CREATE TABLE IF NOT EXISTS requests (
+        DROP TABLE IF EXISTS driver;
+        DROP TABLE IF EXISTS requests;
+        CREATE TABLE driver (generation TEXT PRIMARY KEY);
+        CREATE TABLE requests (
           id TEXT PRIMARY KEY, generation TEXT, expires INTEGER, path TEXT,
           action TEXT, message TEXT, result TEXT, error TEXT, accepted INTEGER DEFAULT 0
-        );
-        DELETE FROM requests;
-        DELETE FROM driver;`)
-      if (!supportsClaims())
-        mailbox.exec('ALTER TABLE requests ADD COLUMN accepted INTEGER DEFAULT 0')
+        );`)
       mailbox.prepare('INSERT INTO driver VALUES (?)').run(generation)
       mailbox.exec('COMMIT')
     } else {
-      if (!supportsClaims()) throw Error('Reload the coordinator window first, then reconnect this observer.')
       const row = mailbox.prepare('SELECT generation FROM driver').get()
       if (!row) throw Error('Coordinator unavailable')
       generation = String(row.generation)

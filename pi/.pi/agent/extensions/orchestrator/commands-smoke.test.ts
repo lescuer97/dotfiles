@@ -35,9 +35,11 @@ test('socket commands append general and package corrections only to the draft',
     writeFileSync(join(main, 'plan.lua'), 'one\n')
     writeFileSync(join(wp.cwd, 'search.lua'), 'two\n')
 
-    const send = (params: object) => socketRequest(run.socketPath, JSON.stringify({ orchestratorId: run.orchestratorId, ...params }) + '\n')
-    const ping = await send({ action: 'orchestrator.ping' })
-    assert.deepEqual(ping, { online: true })
+    const identity = (action: string, requestId: string) => ({ action, requestId, orchestratorId: run.orchestratorId })
+    const send = (params: { action: string }, requestId = 'invalid') =>
+      socketRequest(run.socketPath, JSON.stringify({ ...identity(params.action, requestId), ...params }) + '\n')
+    const ping = await send({ action: 'orchestrator.ping' }, 'ping')
+    assert.deepEqual(ping, { ...identity('orchestrator.ping', 'ping'), online: true })
     t.diagnostic('ping ' + JSON.stringify(ping))
     const correction = (name: string, text: string, comment: string) => ({
       action: 'orchestrator.comment', file: { name, path: name },
@@ -46,8 +48,8 @@ test('socket commands append general and package corrections only to the draft',
     const general = correction('plan.lua', 'one', 'Explain this')
     const targeted = { ...correction('search.lua', 'two', 'Check this'), packageId: 'WP2' }
     for (const [label, params] of Object.entries({ General: general, WP2: targeted })) {
-      const reply = await send(params)
-      assert.deepEqual(reply, { accepted: true })
+      const reply = await send(params, label)
+      assert.deepEqual(reply, { ...identity(params.action, label), accepted: true })
       t.diagnostic(label + ' ' + JSON.stringify(reply))
     }
     const draft = run.draft.text
@@ -96,9 +98,10 @@ test('internal calls and socket requests share one owner draft and reject foreig
     const ping = 'orchestrator.ping'
     const comment = 'orchestrator.comment'
     const target = { orchestratorId: a.orchestratorId }
-    const socket = (action: string, params: object) =>
-      socketRequest(a.socketPath, JSON.stringify({ action, ...params }) + '\n')
-    assert.deepEqual(await a.broker.call(ping, target), await socket(ping, target))
+    const socket = (action: string, params: object, requestId: string) =>
+      socketRequest(a.socketPath, JSON.stringify({ action, requestId, ...params }) + '\n')
+    assert.deepEqual(await a.broker.call(ping, target), { online: true })
+    assert.deepEqual(await socket(ping, target, 'ping'), { ...target, action: ping, requestId: 'ping', online: true })
     const general = { ...target, file: { name: 'test.lua', path: 'test.lua' },
       selection: { startLine: 1, startColumn: 1, endLine: 1, endColumn: 4, text: 'abc' }, comment: 'First' }
     const wp = { ...general, packageId: 'WP1', comment: 'Second' }
@@ -106,7 +109,7 @@ test('internal calls and socket requests share one owner draft and reject foreig
     const tui = { terminal: { rows: 80 }, requestRender() {} } as unknown as TUI
     const editor = inline(tui, 'Chat', a.draft.text, true, value => assert.equal(value, undefined), a.draft)
     editor.handleInput!('!')
-    assert.deepEqual(await socket(comment, wp), { accepted: true })
+    assert.deepEqual(await socket(comment, wp, 'wp'), { ...target, action: comment, requestId: 'wp', accepted: true })
     assert.match(editor.render(100).join(''), /Second/)
     editor.handleInput!('?')
     await a.broker.call(comment, { ...wp, comment: 'Third' })
@@ -119,7 +122,9 @@ test('internal calls and socket requests share one owner draft and reject foreig
       [comment, { ...wp, file: { name: 'test.lua', path: '../test.lua' } }],
     ] as const) {
       await assert.rejects(a.broker.call(action, params))
-      assert.ok((await socket(action, params)).error)
+      assert.deepEqual(await socket(action, params, 'reject'), {
+        action, orchestratorId: params.orchestratorId, requestId: 'reject', error: 'Request rejected',
+      })
     }
     assert.equal(a.draft.text, before)
     assert.equal(b.draft.text, '')

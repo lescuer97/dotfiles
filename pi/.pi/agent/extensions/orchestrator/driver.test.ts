@@ -3,8 +3,6 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { DatabaseSync } from 'node:sqlite'
-import { temporaryDirectory } from './test-fixture.ts'
 import { record } from './chat.ts'
 import { connect } from './driver.ts'
 
@@ -25,15 +23,17 @@ test('observer requests go only to the current driver, once and in order', async
   assert.deepEqual(seen, ['a', 'b', 'bad'])
   const queued = observer.request('plan', 'late')
   driver.close()
-  const replacement = connect(project, async () => assert.fail())
-  t.after(() => { replacement.close(); rmSync(project, { recursive: true, force: true }) })
+  const replacement = connect(project, async (_, action) => { seen.push(action); return 'current' })
+  const reconnected = connect(project, async () => assert.fail())
+  t.after(() => { reconnected.close(); replacement.close(); rmSync(project, { recursive: true, force: true }) })
   assert.equal(replacement.owner, true)
   await assert.rejects(queued, /disconnected/)
   await assert.rejects(observer.request('plan', 'late'), /disconnected/)
+  assert.equal(await reconnected.request('', 'version'), 'current')
+  assert.deepEqual(seen, ['a', 'b', 'bad', 'version'])
   observer.close()
   await assert.rejects(observer.request('plan', 'late'), /disconnected/)
 })
-
 test('controls and snapshots pass slow chat while each plan keeps conversation order', async t => {
   const project = mkdtempSync(join(tmpdir(), 'pi-driver-'))
   let release!: () => void
@@ -112,23 +112,4 @@ test('takeover aborts accepted chat and never repeats it on the new driver', asy
   release()
   await assert.rejects(pending, /disconnected/)
   assert.equal(readFileSync(join(project, 'conversation.jsonl'), 'utf8').trim().split('\n').length, 1)
-})
-
-test('only the next owner migrates an older observer mailbox', async t => {
-  const project = temporaryDirectory(t)
-  const lease = new DatabaseSync(join(project, 'driver.sqlite'))
-  const db = new DatabaseSync(join(project, 'observer.sqlite'))
-  try {
-    lease.exec('BEGIN IMMEDIATE')
-    db.exec('CREATE TABLE requests (id TEXT PRIMARY KEY, generation TEXT, expires INTEGER, path TEXT, action TEXT, message TEXT, result TEXT, error TEXT)')
-    assert.throws(() => connect(project, async () => ''), /Reload the coordinator window first/)
-    assert.equal(db.prepare('PRAGMA table_info(requests)').all().some(c => c.name === 'accepted'), false)
-  } finally {
-    db.close()
-    lease.close()
-  }
-  const owner = connect(project, async () => 'ready')
-  const observer = connect(project, async () => assert.fail())
-  try { assert.equal(await observer.request('', 'version'), 'ready') }
-  finally { observer.close(); owner.close() }
 })

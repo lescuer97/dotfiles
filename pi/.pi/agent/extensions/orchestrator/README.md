@@ -84,7 +84,7 @@ Pi never merges PRs. Local acceptance and rejection leave published branches and
 
 ## Recovery and limitations
 
-After upgrading, run `/reload` in the coordinator window first, then reload observers. Only the coordinator updates the mailbox schema.
+Each coordinator generation resets the transient observer mailbox. Reconnect observers after a takeover; queued requests from the previous generation are not replayed.
 
 The first window owns the project lease. Other windows follow the owner’s updates and can pause, ask questions and send specialist guidance. An observer waiting for a model reply does not block pause or guidance from another window. Messages for one plan stay ordered. A request can wait up to 120 seconds in the queue. Once accepted, a chat has 195 seconds to return. For an unconfirmed request, inspect the transcript before sending it again. Late replies carry the original request ID in `conversation.jsonl`. Use takeover only after the owner has closed. No daemon continues dispatching after Pi exits. Reopening restores registered runs and requires explicit resume with runner reconciliation. An uncertain launch, changed checkout, changed setup or partial Git operation can require manual reconciliation. Preserve worktrees and the Pi state directory.
 
@@ -205,7 +205,7 @@ On resume or integration the coordinator fast-forwards the existing checkout to 
 
 ## Command routing and recovery
 
-The dashboard uses a private Moleculer broker for sidebar queries, observer requests and project commands such as draft edits, approval, publishing and final delivery. The project mailbox connects observer windows to the coordinator. Each attached plan has its own broker for plan execution, workspaces, reviews, blockers, chat, workers and the editor. Nested choices and individual chat submissions use these same services. The coordinator checks project trust at dispatch. The editor socket accepts only `orchestrator.ping` and `orchestrator.comment`.
+The dashboard uses a private Moleculer broker for sidebar queries, observer requests and project commands such as draft edits, approval, publishing and final delivery. The project mailbox connects observer windows to the coordinator. Each attached plan has its own broker for plan execution, workspaces, reviews, blockers, chat, workers and the editor. Nested choices and individual chat submissions use these same services. The coordinator checks project trust at dispatch. The editor socket accepts only `orchestrator.ping` and `orchestrator.comment`, each with a request ID.
 
 The receiving plan authorizes each `scheduler.dispatch` grant, including when another plan frees a slot. Native events enter `worker.native`; `worker.status` checks the parent runtime, and `worker.settle` matches the exact report to process exit. `worker.reconcile` uses the original request when reattaching. `dependencies.verify` checks the resolver’s files before the original role retries. Recovery checks the existing `review.correctAutomatic` lane first. A repair records intent before touching files. If interrupted, inspect the affected paths and choose the appropriate manual correction or verification. Pi will not automatically repeat that repair.
 

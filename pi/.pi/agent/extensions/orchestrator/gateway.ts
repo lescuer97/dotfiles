@@ -13,12 +13,11 @@ async function dispatch(broker: ServiceBroker, frame: Buffer) {
   if (!request || typeof request !== 'object' || Array.isArray(request)) return { error: 'Expected an object' }
   const { action, requestId, ...params } = request
   if (action !== 'orchestrator.ping' && action !== 'orchestrator.comment') return { error: 'Unknown action' }
-  if (requestId === undefined) return broker.call(action, params)
   if (typeof params.orchestratorId !== 'string' || typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(requestId)) return { error: 'Invalid request ID' }
   const identity = { action, requestId, orchestratorId: params.orchestratorId }
   try {
     const result: object = await broker.call(action, params)
-    return { ...identity, ...result }
+    return { ...result, ...identity }
   } catch {
     return { ...identity, error: 'Request rejected' }
   }
