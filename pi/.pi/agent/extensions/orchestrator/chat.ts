@@ -138,9 +138,9 @@ Select only affected running specialists. Address the observed failure, identify
 }
 
 export async function discussReview(directory: string, cwd: string, packageId: string, evidence: object, feedback: string,
-  apply: (instruction: string, answer: string) => Promise<string | false>): Promise<string | false> {
+  apply: (instruction: string, answer: string) => Promise<string | false>, logRequest = true): Promise<string | false> {
   const text = reviewText(feedback)
-  record(directory, 'You', `/changes ${packageId} ${text}`)
+  if (logRequest) record(directory, 'You', `/changes ${packageId} ${text}`)
   try {
     const raw = await respond(cwd, `You are the coordinator for ${packageId} only. You have no tools.
 Use the approved package requirements, history and validated diff excerpts to discuss the latest operator feedback.
@@ -156,8 +156,7 @@ Do not grant permissions, authorize commands, change checks or approve delivery.
     if (typeof reply.answer !== 'string' || !reply.answer.trim() ||
         Object.keys(reply).some(k => k !== 'answer' && k !== 'correction') ||
         (reply.correction !== undefined && (Object.keys(correction).length !== 2 ||
-          correction.packageId !== packageId || typeof correction.instruction !== 'string' ||
-          !correction.instruction.trim() || correction.instruction.length > 2400)))
+          correction.packageId !== packageId || !safeGuidance(correction.instruction))))
       throw Error('Invalid or different-package correction proposal. No action taken.')
     const answer = reviewText(reply.answer)
     record(directory, 'Orchestrator', answer)

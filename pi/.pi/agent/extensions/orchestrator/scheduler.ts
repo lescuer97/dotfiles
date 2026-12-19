@@ -1084,6 +1084,33 @@ export function executionController(bus: ParentBus, directory: string, source: S
     })),
     provision: (pkg: string, base: string, merged?: ReadonlySet<string>) => enqueue(() => provisionWorkspace(directory, source, pkg, base, merged)),
     start: () => enqueue(() => dispatch(true)),
+    steerRunner: (runId: string, send: () => Promise<string>, guard?: Guard) => enqueue(async () => {
+      const current = () => session(directory, run => {
+        bus.signal?.throwIfAborted()
+        if (hooks?.available?.() === false) throw Error('Coordinator unavailable')
+        if (guard) checkGuard(run, source, guard)
+        const a = run.attempts.find(a => a.runId === runId && a.state === 'running')
+        if (!a) throw Error('Specialist is no longer running')
+        if (guard && (a.requestId !== guard.requestId || run.paused))
+          throw Error('Specialist is no longer available for guidance')
+        return { ...a }
+      })
+      if (guard) {
+        const a = await current()
+        const status = await worker.status(runId)
+        if (status.runId !== runId || status.toolCallId !== `rpc-spawn-${a.requestId}` ||
+            observed(status, a) || object(object(status.lifecycleStatus).processTerminal).state === 'observed' ||
+            ['complete', 'failed', 'stopped', 'cancelled'].includes(String(status.state)))
+          throw Error('Specialist is no longer running or cannot be confirmed')
+      }
+      await current()
+      const receipt = await send()
+      if (guard) await session(directory, run => {
+        const a = run.attempts.find(a => a.runId === runId && a.requestId === guard.requestId)
+        if (a) a.followUp = true
+      })
+      return receipt
+    }),
     stopRunner: (runId: string, guard?: Guard) => enqueue(async () => {
       bus.signal?.throwIfAborted()
       const { attempt, attempts } = await session(directory, run => {

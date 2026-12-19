@@ -29,7 +29,7 @@ test('socket commands append general and package corrections only to the draft',
     assert.equal((await run.execution.inspect()).paused, true)
     // Nested calls can return before the outer mock records its invocation.
     assert.deepEqual(trace.mock.calls.map(c => c.arguments[0]).sort(), [
-      'plan.inspect', 'plan.inspect', 'plan.pause', 'worker.steer', 'workspace.integration', 'workspace.provision',
+      'plan.inspect', 'plan.pause', 'worker.steer', 'workspace.integration', 'workspace.provision',
     ])
     trace.mock.restore()
     writeFileSync(join(main, 'plan.lua'), 'one\n')

@@ -48,7 +48,7 @@ export function planRows(plan: ReturnType<typeof reviewPlan>, state: Awaited<Ret
     rows.push({
       id, label: icon + ' ' + id + ' ' + pkg.title, tone: milestone ? 'good' : attention ? 'warn' : live ? 'accent' : undefined,
       details: [status, pkg.tasks.filter(t => verified(t.id)).length + '/' + pkg.tasks.length + ' verified',
-        tree?.branch, tree?.cwd, milestone?.tip, review && 'Review round ' + review.round, review?.digest,
+        tree?.branch, tree?.cwd, milestone?.tip, review && 'Review round ' + review.round, review?.digest, review?.issue,
         ...attempts.filter(a => a.stage).flatMap(evidence), '', pkg.context].filter((v): v is string => v !== undefined),
     })
     for (const task of pkg.tasks) {
@@ -72,6 +72,8 @@ export function planRows(plan: ReturnType<typeof reviewPlan>, state: Awaited<Ret
     if (milestone) continue
     if (!tree) continue
     if (canOpenNeovim) control('Open Neovim', 'nvim ' + id, tree.cwd + '\nNeovim on the left, Lazygit on the right.', 1)
+    if (!state.documentApi?.[id] && !review?.drafted && !review?.noChange)
+      control('Include API docs', 'review-docs ' + id, 'Include API documentation in this package’s review when that stage has not passed; otherwise use Review with API docs for a fresh round.', 1)
     if (complete && !live && !state.paused && (review?.round ?? 0) < 3 && (!review?.reworking || review.stale)) {
       const checks = 'Run simplification, checks, independent reviews, security and commit drafting in ' + tree.cwd
       control(review ? 'Review again' : 'Run reviews', 'review ' + id,
@@ -79,9 +81,8 @@ export function planRows(plan: ReturnType<typeof reviewPlan>, state: Awaited<Ret
       control('Review with API docs', 'review ' + id + ' docs', checks + '\nAlso document changed public APIs before verification.', 1)
     }
     if (review && !review.stale) {
-      control('Request changes', 'changes ' + id, review.noChange
-        ? 'This outcome has no diff. Use Propose changes to revise requirements.'
-        : 'Discuss feedback for ' + id + ' with the coordinator. Confirm exact instructions before rework. ' +
+      control('Request changes', 'changes ' + id,
+        'Discuss feedback for ' + id + ' with the coordinator. Confirm exact instructions before rework. ' +
           (live ? 'Wait for package specialists to exit before sending; drafts are kept.' : 'The package will be rechecked and reviewed again.'), 1)
     }
     if (review?.drafted && !review.stale) {

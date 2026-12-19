@@ -65,6 +65,7 @@ Preserve insertion order.
     const { calls } = trial
     const tree = (await run.execution.inspect()).workspaces.find(w => w.packageId === 'WP1')!
     const file = join(tree.cwd, 'filters.txt')
+    const reversed = 'reversed\npassword = fixture-value\n' + 'x'.repeat(25000) + '\nend-of-diff\n'
     const exportJob = calls.find(c => c.cwd !== tree.cwd)!
     const latest = () => calls.findLast(c => c.cwd === tree.cwd)!
     async function finish(job: typeof exportJob, body: object) {
@@ -90,12 +91,12 @@ Preserve insertion order.
       for (const stage of ['document', 'final', 'standards', 'spec', 'security', 'draft']) await reviewCheck(stage, expectFeedback)
     }
     assert.equal(latest().agent, 'worker')
-    writeFileSync(file, 'reversed\n')
+    await run.review.includeApiDocs('WP1')
+    writeFileSync(file, reversed)
     await finish(latest(), { implemented: true, summary: 'filters saved' })
     await taskCheck('Filters persist')
     await finish(latest(), { implemented: true, summary: 'filter list readable' })
     await taskCheck('Read in saved order')
-    await run.review.start('WP1', true)
     const send = () => run.chat.send('Keep saved filters in insertion order', undefined, false, 'WP1')
     await assert.rejects(send(), /active.*specialists.*retry/)
     await reviewCheck('simplify')
@@ -114,13 +115,15 @@ Preserve insertion order.
     assert.equal((await run.execution.inspect()).corrections.length, 0)
     const { evidence } = JSON.parse(readFileSync(input, 'utf8'))
     assert.match(evidence.diff, /^\+reversed$/m)
+    assert.match(evidence.diff, /credential-like line withheld.*diff truncated after 24000 bytes/s)
+    assert.doesNotMatch(evidence.diff, /fixture-value|end-of-diff/)
     assert.match(evidence.approvedRequirements, /Preserve stable filter order.*Read in saved order/)
     assert.doesNotMatch(JSON.stringify(evidence), /Unrelated export/)
     assert.match(readFileSync(args, 'utf8'), /--no-tools[\s\S]+--session\n.*orchestrator.jsonl/)
 
     decide = () => { writeFileSync(file, 'edited while confirming\n'); return true }
     await assert.rejects(send(), /snapshot changed/)
-    writeFileSync(file, 'reversed\n')
+    writeFileSync(file, reversed)
     for (const revoke of [() => { trusted = false }, () => { owned = false }]) {
       decide = () => { revoke(); return true }
       await assert.rejects(send(), /trusted coordinator/)
@@ -143,7 +146,7 @@ Preserve insertion order.
     assert.ok(state.attempts.some(a => a.runId === exportJob.runId && a.state === 'running'))
     assert.ok(state.corrections[0].rounds[0].draft)
     assert.equal(state.reviews[0].drafted, false)
-    assert.equal(readFileSync(file, 'utf8'), 'reversed\n')
+    assert.equal(readFileSync(file, 'utf8'), reversed)
     await finish(worker, { stage: 'simplify', digest: digestOf(worker),
       passed: false, complete: false, category: 'infrastructure', evidence: 'Worker tool failed' })
     const failedWorker = (await run.execution.inspect()).attempts.find(a => a.runId === worker.runId)!
@@ -183,12 +186,13 @@ Preserve insertion order.
     await finish(exportJob, { implemented: true, summary: 'existing export meets the task' })
     const exportCheck = calls.findLast(c => c.cwd === exportJob.cwd)!
     await finish(exportCheck, { check: 'Export is complete', passed: true, evidence: 'passed at the pinned base' })
-    await run.review.start('WP2', false)
     assert.ok((await run.execution.inspect()).reviews.find(r => r.packageId === 'WP2')?.noChange)
-    await assert.rejects(run.chat.send('/changes WP2 Fix the no-diff outcome'), /verified without a diff.*Propose changes/)
+    writeFileSync(mockReply, '{"answer":"The clean outcome is ready for human review."}')
+    assert.match(String(await run.chat.send('/changes WP2 Why is there no diff?')), /ready for human review/)
     await run.execution.integrate('WP2', true)
     await assert.rejects(run.chat.send('/changes WP2 Fix the integrated outcome'), /already integrated.*follow-up/)
 
+    reply()
     await run.execution.pause()
     const pausedAt = calls.length
     assert.match(String(await send()), /Choose Resume/)

@@ -1,10 +1,11 @@
 import { editPlan } from './edit.ts'
 import { openNeovim } from './tmux.ts'
-import { messageRun } from './panel.ts'
 import { monitor } from './health.ts'
 import { activityDigest, inspectAgent } from './inspector.ts'
 import { chatSkills } from './chat-skills.ts'
-import { discussReview, record, steer } from './chat.ts'
+import { messageRun } from './panel.ts'
+import { discussReview, record, recoveryAdvice, steer } from './chat.ts'
+import { type Guard } from './actions.ts'
 import { stopAgents } from './cancel.ts'
 import { verifyMerges } from './pull-requests.ts'
 import { mergeGate } from './merge-gate.ts'
@@ -17,11 +18,12 @@ import { clean, type Host, type Context } from './host.ts'
 import { ensureIntegration, integration } from './integration.ts'
 import { setup } from './environment.ts'
 import type { Pool } from './pool.ts'
-import { executionController } from './scheduler.ts'
-import { call, object, type ParentBus } from './rpc.ts'
+import { executionController, type RecoveryResult, type RecoveryTicket } from './scheduler.ts'
+import { call, object, Unconfirmed, type ParentBus } from './rpc.ts'
 import { checkWorkspace, PendingMerges } from './worktrees.ts'
 import { verifyDependencies } from './dependencies.ts'
 import { reviewPaths } from './review.ts'
+import { reviewText } from './rework.ts'
 import { missingRequiredReview } from './milestone.ts'
 
 export async function open(
@@ -70,6 +72,11 @@ export async function open(
         ready.delete(tree.cwd)
         continue
       }
+      if (checkWorkspace(plan.cwd, tree) !== tree.base) {
+        ready.delete(tree.cwd)
+        notify(`${pkg.id} has unexpected checkout history. Reconcile manually.`, 'error')
+        continue
+      }
       const occupied = state.attempts.some(a => a.packageId === pkg.id && active(a))
       await workspace.install(tree.cwd, 'worker', occupied)
       ready.add(tree.cwd)
@@ -98,12 +105,13 @@ export async function open(
     source,
     pool,
     cwd => ready.has(cwd),
-    {
-      correctAutomatic: (id: string): Promise<void> => review.correctAutomatic(id),
-    },
+    undefined,
     cwd => workspace.install(cwd, 'worker', false, 'background'),
     {
+      automaticReview: true,
       dispatch: (): Promise<string | undefined> => scheduler.dispatch(),
+      recover: (id: string): Promise<void> => recovery.triage(id),
+      reportRecovery: (result: RecoveryResult): Promise<void> => chat.recovery(result),
       available,
       invalidate: gate.clear,
       eligible: (tree, state) => {
@@ -162,7 +170,7 @@ export async function open(
   const github = register('github', {
     verifyMerges: (milestones: Milestone[]) => verifyMerges(plan.cwd, directory, milestones),
   })
-  const scheduler = register('scheduler', { dispatch: controller.grant })
+  const scheduler = register('scheduler', { dispatch: controller.grant, wake: controller.wake })
   const workspace = register('workspace', {
     checkout,
     integration: () => ensureIntegration(directory, source),
@@ -178,29 +186,119 @@ export async function open(
   })
   const worker = register('worker', {
     native: controller.native,
-    settle: controller.settle,
+    async settle(...args: Parameters<typeof controller.settle>) {
+      if (!await controller.settle(...args)) return false
+      await recovery.report(args[0]).catch(error => notify(String(error), 'error'))
+      return true
+    },
     reconcile: controller.reconcile,
     retry: controller.retry,
-    async stop(id: string) {
-      await controller.stopRunner(id)
+    status: controller.status,
+    async stop(id: string, guard?: Guard) {
+      await controller.stopRunner(id, guard)
       record(directory, 'Guidance ' + id, 'Operator stopped specialist. Runner exit verified.')
     },
     stopAll: stopAgents.bind(null, bus),
     activity: inspectAgent.bind(null, bus),
-    async steer(id: string, text: string) {
-      const state = await execution.inspect()
-      if (!state.attempts.some(a => a.runId === id && a.state === 'running'))
-        throw Error('Specialist is no longer running')
-      return 'Guidance ' + await steer(bus, directory, id, text)
+    steer(id: string, text: string, guard?: Guard) {
+      return controller.steerRunner(id, async () => 'Guidance ' + await steer(bus, directory, id, text), guard)
     },
   })
   const dependencies = register('dependencies', { verify: verifyDependencies })
+  let backoffTimer: NodeJS.Timeout | undefined
+  let backoffAt: number | undefined
+  function wakeAfter(timestamp: number) {
+    if (backoffAt !== undefined && backoffAt <= timestamp) return
+    clearTimeout(backoffTimer)
+    backoffAt = timestamp
+    backoffTimer = setTimeout(() => {
+      backoffAt = undefined
+      if (available()) void scheduler.wake().catch(error => notify(String(error), 'error'))
+    }, Math.max(0, timestamp - Date.now()))
+    backoffTimer.unref()
+  }
+  const reasonTickets = new WeakSet<RecoveryTicket>()
+  let reasoningActive = 0
+  const recovery = register('recovery', {
+    context: controller.recoveryContext,
+    decide: controller.recoveryDecision,
+    apply: controller.recover,
+    complete: controller.applyAdvice,
+    async reason(ticket: RecoveryTicket): Promise<void> {
+      if (!reasonTickets.delete(ticket) || !available()) throw Error('No owning recovery turn')
+      let answer: { strategy?: string; blocked?: string } = { blocked: 'Coordinator reasoning is busy. Inspect the diagnosis before retrying.' }
+      if (reasoningActive < 2) {
+        reasoningActive++
+        try {
+          answer = await recoveryAdvice(ticket.cwd, ticket.context, stop.signal).catch(() => ({
+            blocked: 'Coordinator reasoning was unavailable. Inspect the independent diagnosis and supply the missing context.',
+          }))
+        } finally { reasoningActive-- }
+      }
+      if (!available()) return
+      const result = await recovery.complete(ticket.guard, answer)
+      if (result) await chat.recovery(result)
+    },
+    result: controller.recoveryResult,
+    history: controller.recoveryHistory,
+    async restore(): Promise<void> {
+      for (const result of await recovery.history()) await chat.recovery(result)
+    },
+    async report(requestId: string): Promise<void> {
+      const result = await recovery.result(requestId)
+      if (result) await chat.recovery(result)
+    },
+    async triage(id: string): Promise<void> {
+      const requests = await recovery.context(id)
+      if (!requests.length) return
+      await review.correctAutomatic(id, requests)
+      const decisions = await recovery.decide(id, requests)
+      const { results, wakeAt, tickets } = await recovery.apply(id, requests, decisions)
+      if (wakeAt !== undefined) wakeAfter(wakeAt)
+      for (const result of results) await chat.recovery(result).catch(error => notify(String(error), 'error'))
+      for (const ticket of tickets) {
+        reasonTickets.add(ticket)
+        broker.localBus.emit('recovery.reason', ticket)
+      }
+    },
+  })
+  const reason = (ticket: RecoveryTicket) => {
+    void recovery.reason(ticket).catch(error => notify(String(error), 'error'))
+  }
+  broker.localBus.on('recovery.reason', reason)
   controller.connectSettlement(worker, dependencies)
   const blocker = register('blocker', { resolve: controller.steerBlocked })
   const review = register('review', {
     proposal: controller.proposal, step: controller.reviewStep, scope: controller.reviewScope,
     correctAutomatic: controller.correctAutomatic,
     correct: controller.correct, repaired: controller.repaired,
+    context: controller.reworkContext,
+    rework: controller.rework,
+    includeApiDocs(id: string) {
+      requireOperator()
+      return controller.includeApiDocs(id)
+    },
+    async feedback(request: { packageId: string; feedback: string }, guard?: Guard, expectedToken?: string) {
+      requireOperator()
+      const id = request.packageId
+      bumpFeedback(id)
+      feedbackOpen.set(id, (feedbackOpen.get(id) ?? 0) + 1)
+      try {
+        const { token, cwd, context } = await review.context(request.packageId)
+        if (expectedToken && token !== expectedToken) throw Error('Review changed. Inspect and submit a fresh request.')
+        requireOperator()
+        return await discussReview(directory, cwd, request.packageId, context, request.feedback, async (instruction, answer) => {
+          requireOperator()
+          if (!await confirm(`Request changes · ${request.packageId}?`, answer + '\n\nExact worker instructions:\n' + instruction)) return false
+          requireOperator()
+          const receipt = await review.rework(request.packageId, token, instruction, guard)
+          changed()
+          return receipt
+        }, !guard)
+      } finally {
+        feedbackOpen.set(id, (feedbackOpen.get(id) ?? 1) - 1)
+      }
+    },
     async start(id: string, docs: boolean) {
       checkPlan()
       const state = await dispatchState()
@@ -211,9 +309,12 @@ export async function open(
       checkWorkspace(plan.cwd, tree)
       await controller.review(id, reviewPaths(tree).all, docs)
     },
-    async fix(id: string, description: string, evidence: string): Promise<void> {
-      await execution.pause()
-      await review.repaired(id, await workspace.repair(id, description, evidence))
+    async fix(id: string, description: string, evidence: string, guard?: Guard): Promise<boolean> {
+      requireOperator()
+      if (!await confirm(`Apply the owned-file repair for ${id}?`, description + '\n' + evidence)) return false
+      requireOperator()
+      await review.repaired(id, await workspace.repair(id, description, evidence, guard), !!guard)
+      return true
     },
   })
   const execution = register('plan', {
@@ -243,29 +344,20 @@ export async function open(
     if (!isOperator()) throw Error('Use the trusted coordinator window to request an action.')
   }
   const chat = register('chat', {
+    recovery(result: RecoveryResult) {
+      if (!record(directory, 'Recovery ' + result.label, result.detail, result.key)) return
+      try { broker.localBus.emit('recovery.result', result) }
+      catch { /* Refresh failure does not invalidate the durable result. */ }
+    },
     async send(text: string, id?: string, observer = false, packageId?: string): Promise<string | false> {
       observer ||= commandContext.getStore()?.actor === 'observer'
-      const request = parseReviewFeedback(text, packageId, id)
-      if (!request) return messageRun({ directory, plan, execution, worker, blocker }, text, id, observer ? undefined : ctx, chatSkills(pi))
-      if (observer) throw Error('Request changes from the trusted coordinator window.')
-      requireOperator()
-      const scope = request.packageId
-      bumpFeedback(scope)
-      feedbackOpen.set(scope, (feedbackOpen.get(scope) ?? 0) + 1)
-      try {
-        const { token, cwd, context } = await controller.reworkContext(request.packageId)
-        requireOperator()
-        return await discussReview(directory, cwd, request.packageId, context, request.feedback, async (instruction, answer) => {
-          requireOperator()
-          if (!await confirm(`Request changes · ${request.packageId}?`, answer + '\n\nExact worker instructions:\n' + instruction)) return false
-          requireOperator()
-          const receipt = await controller.rework(request.packageId, token, instruction)
-          changed()
-          return receipt
-        })
-      } finally {
-        feedbackOpen.set(scope, (feedbackOpen.get(scope) ?? 1) - 1)
+      const selectedReview = packageId ?? (id && /^WP[1-9]\d*$/.test(id) && /^\s*\/changes(?:\s|$)/.test(text) ? id : undefined)
+      const request = parseReviewFeedback(text, selectedReview, id)
+      if (request) {
+        if (observer) throw Error('Request changes from the trusted coordinator window.')
+        return review.feedback(request)
       }
+      return messageRun({ directory, plan, execution, worker, blocker }, text, id, observer ? undefined : ctx, chatSkills(pi))
     },
   })
   const editor = register('editor', {
@@ -282,7 +374,9 @@ export async function open(
       await tracker.sample(sample, health.activity)
     },
   })
-  const off: Array<() => void> = [tracker.close, offFeedback]
+  broker.localBus.on('recovery.result', changed)
+  const off: Array<() => void> = [tracker.close, offFeedback, () => clearTimeout(backoffTimer),
+    () => { broker.localBus.off('recovery.result', changed); broker.localBus.off('recovery.reason', reason) }]
   async function detach() {
     stop.abort()
     try {
@@ -294,6 +388,7 @@ export async function open(
   try {
     await broker.start()
     await execution.bind()
+    await recovery.restore().catch(error => notify(String(error), 'error'))
     socket = await listenSocket(gateway(broker), error => notify(clean(String(error)), 'error'))
     let checking = false
     const timer = setInterval(() => {
