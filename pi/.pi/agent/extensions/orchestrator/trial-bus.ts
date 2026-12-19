@@ -3,18 +3,28 @@ import { randomUUID } from 'node:crypto'
 import type { ParentBus } from './rpc.ts'
 
 type Launch = { agent: string; cwd: string; task: string }
-type Request = { method: 'spawn'; params: Launch } | { method: 'status' | 'stop'; params: { id: string } }
+type Request = { method: 'spawn'; params: Launch } | { method: 'status' | 'stop'; params: { id: string } } |
+  { method: 'ping'; params: object } | { method: 'steer'; params: { id: string; message: string } }
 
 export function trialBus() {
   const listeners = new Map<string, (value: unknown) => void>()
   const calls: (Launch & { runId: string; toolCallId: string })[] = []
   const methods: string[] = []
+  const steering: { id: string; message: string }[] = []
   const bus: ParentBus = {
     on(channel, fn) { listeners.set(channel, fn); return () => listeners.delete(channel) },
     emit(channel, value) {
       assert.equal(channel, 'subagents:rpc:v1:request')
       const { method, requestId, params } = value as Request & { requestId: string }
       methods.push(method)
+      const reply = (data: object) => listeners.get(`subagents:rpc:v1:reply:${requestId}`)!({ version: 1, requestId, success: true, data })
+      if (method === 'ping') return reply({ session: { sessionId: 'owner' },
+        capabilities: { asyncSpawn: true, processTerminalProof: { version: 1 } } })
+      if (method === 'steer') {
+        steering.push(params)
+        return reply({ details: { steering: { sourceRunId: params.id, state: 'delivered',
+          deliveryStatus: 'delivered', targets: [{ state: 'delivered' }] } } })
+      }
       if (method === 'spawn' && trial.full) {
         listeners.get(`subagents:rpc:v1:reply:${requestId}`)!({ version: 1, requestId, success: false,
           error: { code: 'execution_failed', message: 'Active async run capacity exhausted: 2/2 used.' } })
@@ -35,10 +45,12 @@ export function trialBus() {
         return
       }
       const processTerminal = { runId, version: 1, runnerProcessInstanceId: 'native', state: trial.observed ? 'observed' : 'pending' }
-      const details = { runId, toolCallId: trial.ambiguous ? 'unrelated' : toolCallId, lifecycleStatus: { processTerminal } }
+      const details = { ...trial.statusMetadata, runId,
+        toolCallId: trial.ambiguous ? 'unrelated' : toolCallId, lifecycleStatus: { processTerminal } }
       listeners.get(`subagents:rpc:v1:reply:${requestId}`)!({ version: 1, requestId, success: true, data: { details } })
     },
   }
-  const trial = { bus, calls, methods, listeners, full: false, loseReply: false, observed: false, ambiguous: false }
+  const trial = { bus, calls, methods, listeners, steering, full: false, loseReply: false,
+    observed: false, ambiguous: false, statusMetadata: {} as Record<string, unknown> }
   return trial
 }

@@ -20,10 +20,11 @@ export type Round = {
   snapshot?: { dir: string; digest: string }
   draft?: { commits: string[]; paths: string[][]; description: string }
   stale?: boolean
+  issue?: string
   correction?: string
   confirmedCorrection?: string
   recheckTasks?: boolean
-  retryAxis?: 'standards' | 'spec'
+  retryAxis?: Stage
   scopeReview?: boolean
   extraPaths?: string[]
   noChange?: NoChange
@@ -39,12 +40,22 @@ export type Attempt = {
   resolvesRequestId?: string
   steering?: string
   verificationException?: string
+  restoresFullCheck?: boolean
   correctable?: boolean
   requestScope?: boolean
   category?: "permission" | "ambiguity" | "infrastructure" | "changes-requested"
   evidence?: string
   cleanBase?: string
+  verificationSeal?: string
+  progress?: string
   report?: import('./native.ts').Report
+  reportIssue?: boolean
+  followUp?: boolean
+  exit?: { fingerprint: string; process: string }
+  operatorStopped?: boolean
+  recovery?: { status: 'queued' | 'deferred' | 'verified' | 'failed' | 'waiting' | 'reasoning'; detail: string; mode?: import('./actions.ts').RecoveryMode;
+    awaitingResume?: boolean; input?: import('./actions.ts').LockedInput; retryAt?: number; seal?: string }
+  recoveryOf?: { requestId: string; mode: import('./actions.ts').RecoveryMode; seal?: string; input?: import('./actions.ts').LockedInput }
 }
 
 export const permissionBlock = (a: Attempt) => !a.stage && a.state === 'blocked' && a.category === 'permission'
@@ -55,8 +66,14 @@ export type Milestone = {
 }
 
 type History = {
-  corrections: { packageId: string; task: string; human: boolean; instruction: string; retired: Attempt[]; rounds: Round[] }[]
+  corrections: { packageId: string; task: string; human: boolean; instruction: string; retired: Attempt[]; rounds: Round[]; restart?: boolean;
+    chat?: boolean }[]
   retries: { task: string; retired: Attempt[] }[]
+}
+
+export function taskCorrections(run: Run, packageId: string, task: string) {
+  const history = run.corrections.filter(c => c.packageId === packageId)
+  return history.slice(history.findLastIndex(c => c.restart) + 1).filter(c => c.task === task)
 }
 
 export type Run = History & {
@@ -68,6 +85,14 @@ export type Run = History & {
   rounds: Round[]
   approval: { cwd: string; path: string; fingerprint: string } | null
   workspaces: Workspace[]
+  documentApi?: Record<string, boolean>
+}
+
+export function currentException(run: Run, packageId: string, task: string, check: string) {
+  const receipt = run.retries.findLast(r => r.task === task && r.retired.some(a =>
+    a.packageId === packageId && a.check === check && (a.verificationException || a.restoresFullCheck)))
+  return receipt?.retired.findLast(a => a.packageId === packageId && a.check === check &&
+    (a.verificationException || a.restoresFullCheck))?.verificationException
 }
 
 // Detach durable proxies before replacing attempts. The last receipt supplies retry guidance.

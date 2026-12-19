@@ -10,10 +10,14 @@ export type Finding = { id: string; label: string; details: string[]; action?: s
 // retries of this same check, including across coordinator restarts.
 export function repeated(a: Attempt, corrections: Run['corrections'], task = a.stage ? a.packageId : a.task) {
   if (a.state !== 'blocked' || !a.evidence) return false
-  const prior = corrections.filter(c => c.packageId === a.packageId && c.task === task).slice(-2)
-  return prior.length === 2 && prior.every(c => !c.human && c.retired.some(b =>
+  const count = a.progress ? 1 : 2
+  const normalize = (text?: string) => text?.toLowerCase().replace(/\s+/g, ' ')
+    .replace(/\b[0-9a-f]{8}-[0-9a-f-]{27}\b/g, '<id>')
+    .replace(/\b\d+(?:\.\d+)?\s*(?:ms|seconds?|milliseconds?)\b/g, '<duration>').trim()
+  const prior = corrections.filter(c => c.packageId === a.packageId && c.task === task).slice(-count)
+  return prior.length === count && prior.every(c => !c.human && c.retired.some(b =>
     b.state === 'blocked' && b.agent === a.agent && b.stage === a.stage && b.check === a.check &&
-    b.category === a.category && b.evidence === a.evidence))
+    b.progress === a.progress && b.category === a.category && normalize(b.evidence) === normalize(a.evidence)))
 }
 
 type Sample = { eligible?: string; runners: { id: string; label: string }[] }
