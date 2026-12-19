@@ -15,6 +15,7 @@ test('only eligible package actions are available and live agents can be address
   assert.ok(actions().includes('steer agent'))
   assert.ok(!actions().includes('retry T1'))
   state.attempts[0].state = 'blocked'
+  assert.equal(planRows(plan, state).find(r => r.id === 'r')?.action, 'activity agent')
   assert.ok(actions().includes('retry T1'))
   assert.ok(actions().includes('reverify T1'))
   state.attempts[0].state = 'verified'
@@ -27,5 +28,7 @@ test('only eligible package actions are available and live agents can be address
   state.reviews[0].stale = false
   assert.ok(actions().includes('milestone WP1'))
   state.milestones.push({ packageId: 'WP1', branch: 'a', tip: 'abcd', target: 'base', commitCount: 1 })
+  const rows = planRows(plan, state)
+  assert.equal(rows[rows.findIndex(r => r.id === 'WP1') + 1]?.action, 'followup WP1')
   assert.ok(!actions().includes('milestone WP1'))
 })

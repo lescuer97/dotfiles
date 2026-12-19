@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 
+import { started } from './approval.ts'
 import { readPlanFile, type Source } from './binding.ts'
 import { draft, history } from './chat.ts'
 import { clean, type Context } from './host.ts'
@@ -59,8 +59,8 @@ export async function editPlan(directory: string, source: Source, ui: UI,
 export async function editDraft(directory: string, source: Source, ui: UI, propose: boolean) {
   const disk = readPlanFile(source)
   function check() {
-    if (['session.sqlite', 'source.json', 'archived.json'].some(name => existsSync(join(directory, name))) ||
-        readPlanFile(source).fingerprint !== disk.fingerprint) throw Error('Draft changed. Refresh before editing.')
+    if (started(directory) || readPlanFile(source).fingerprint !== disk.fingerprint)
+      throw Error('Draft changed. Refresh before editing.')
   }
   check()
   let text = disk.markdown

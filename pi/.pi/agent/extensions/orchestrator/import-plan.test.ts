@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { temporaryDirectory } from './test-fixture.ts'
 import { join } from 'node:path'
-import { importPlan } from './import-plan.ts'
+import { importPlan } from './create.ts'
 
 test('imports a valid local plan only into a new folder', async t => {
   const base = temporaryDirectory(t)
@@ -21,11 +21,21 @@ test('imports a valid local plan only into a new folder', async t => {
   writeFileSync(join(base, 'outside.md'), plan)
   await assert.rejects(run('escape/outside.md'), /inside/)
   writeFileSync(join(cwd, 'bad.md'), 'not a plan')
-  await assert.rejects(run('bad.md'))
+  await assert.rejects(importPlan(cwd, {
+    input: async title => {
+      assert.match(title, /project-relative/)
+      return 'bad.md'
+    },
+  }), /No work packages found/)
   assert.equal(await run('feature.md', ''), undefined)
   assert.equal(existsSync(join(cwd, '.scratch')), false)
+  symlinkSync(base, join(cwd, '.scratch'))
+  await assert.rejects(run(), /symlink/)
+  unlinkSync(join(cwd, '.scratch'))
   const path = join(cwd, '.scratch/new-plan/README.md')
   assert.equal(await run(), path)
   await assert.rejects(run(), /EEXIST/)
   assert.equal(readFileSync(path, 'utf8'), plan)
+  for (const [file, mode] of [[join(cwd, '.scratch'), 0o700], [join(cwd, '.scratch/new-plan'), 0o700], [path, 0o600]] as const)
+    assert.equal(statSync(file).mode & 0o777, mode)
 })

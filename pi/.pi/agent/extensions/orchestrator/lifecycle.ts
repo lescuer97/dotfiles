@@ -9,11 +9,17 @@ import { previewApproval } from './approval.ts'
 import { active, reviewPlan, type Source } from './binding.ts'
 import type { Row } from './board.ts'
 import { history } from './chat.ts'
-import { rowsFor, type RunPreview } from './panel.ts'
+import type { RunPreview } from './panel.ts'
+import { rowsFor } from './view.ts'
 import { scope, type sections } from './sections.ts'
 
 type Item = Parameters<typeof sections>[0][number]
 type Snapshot = RunPreview['state']
+
+function waitingForMerges(plan: RunPreview['plan'], state: Snapshot) {
+  const integrated = new Set(state.milestones.map(m => m.packageId))
+  return plan.packages.some(p => p.blockers.length && !integrated.has(p.id) && p.blockers.every(id => integrated.has(id)))
+}
 
 export function phaseFor(plan: ReturnType<typeof reviewPlan>, state: Snapshot, started: boolean) {
   if (plan.packages.every(p => state.milestones.some(m => m.packageId === p.id)) && !state.attempts.some(active))
@@ -89,8 +95,7 @@ export function planItem(
         nested({id:'launch', action:'launch ' + plan.fingerprint, tone:'warn', label:'Start & run agents',
           details:['Immediate · Create isolated worktrees and launch eligible agents. Local edits are excluded. No push.', ...details]})
         action('revoke', 'Return to review', ['Withdraw approval to edit this plan. No files change.'])
-      }
-      if (!ready) nested({id:'approve', action:'approve ' + plan.fingerprint, label:'Approve plan',
+      } else nested({ id: 'approve', action: 'approve ' + plan.fingerprint, label: 'Approve plan',
         details:['Move to Ready. No worktrees or agent launches.', ...details, '', markdown]})
       remove(false)
       scope(plan).forEach(nested)
@@ -125,7 +130,7 @@ export function planItem(
           !['delivery', 'chat', 'nvim'].includes(row.action)) continue
       if (item.phase === 'running' && row.action === 'start') continue
       if (item.phase === 'running' && row.action === 'resume' && !run.capacity && !state.attempts.some(a => a.state === 'uncertain')) {
-        if (!plan.packages.some(p => p.blockers.length && !state.milestones.some(m => m.packageId === p.id) && p.blockers.every(id => state.milestones.some(m => m.packageId === id)))) continue
+        if (!waitingForMerges(plan, state)) continue
         row.label = 'Check merges & resume'
       }
       nested(row)

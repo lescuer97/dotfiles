@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { reviewPlan, type Source } from './binding.ts'
 
 const receipt = (directory: string) => join(directory, 'approval.json')
-const started = (directory: string) =>
+export const started = (directory: string) =>
   ['session.sqlite', 'source.json', 'archived.json'].some(file => existsSync(join(directory, file)))
 
 export function revoke(directory: string) {

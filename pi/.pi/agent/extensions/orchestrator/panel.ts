@@ -1,12 +1,9 @@
 import { editChat, type Sidebar } from './dashboard.ts'
 import { canOpenNeovim } from './tmux.ts'
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
 import { board, type Row } from './board.ts'
 import { setupPreview } from './environment.ts'
 import { attention } from './attention.ts'
 import { misplaced } from './repair.ts'
-import { planRows } from './view.ts'
 import { history } from './chat.ts'
 import { clean, type Context } from './host.ts'
 import { active, permissionBlock, canSkip } from './binding.ts'
@@ -90,57 +87,6 @@ export async function show(
   }
 }
 
-export function rowsFor({ plan, directory, started, state, capacity }: RunPreview) {
-  // Only display the expected location here. Validate the actual worktree when sending.
-  const location = existsSync(join(directory, 'integration.json')) ? join(directory, 'worktrees', 'main') : plan.cwd
-  const rows: Row[] = [
-    {
-      id: 'chat',
-      label: 'Chat with orchestrator',
-      action: 'chat',
-      details: [...history(directory).reverse(), location],
-    },
-    {
-      id: 'edit',
-      label: 'Edit README',
-      action: 'edit',
-      details: ['Pause the run and edit this README. Enter saves and invalidates affected task results.'],
-    },
-    {
-      id: 'propose',
-      label: 'Propose changes',
-      action: 'propose',
-      details: ['Describe a revision in chat and inspect the proposed README.'],
-    },
-  ]
-  if (canOpenNeovim && location !== plan.cwd && existsSync(location))
-    rows.push({ id: 'nvim', action: 'nvim', label: 'Open Neovim · integration', details: [location] })
-  if (!state.workspaces.length)
-    rows.push({
-      id: 'start',
-      action: state.paused ? 'resume' : 'start',
-      label: 'Set up & run',
-      details: ['Provision all eligible packages and start specialists. Project setup may require approval.'],
-    })
-  if (started && !state.paused && !state.attempts.length)
-    rows.push({ id: 'pause', action: 'pause', label: 'Pause', details: ['Stop queued work.'] })
-  for (const row of planRows(plan, state, capacity)) {
-    const attempt = state.attempts.find((a) => a.requestId === row.id)
-    if (attempt?.runId && !row.action) row.action = 'activity ' + attempt.runId
-    rows.push(row)
-    if (state.milestones.some((m) => m.packageId === row.id)) {
-      rows.push({
-        id: 'followup ' + row.id,
-        action: 'followup ' + row.id,
-        label: 'Add follow-up',
-        level: 1,
-        details: ['Keep the integrated package intact.'],
-      })
-    }
-  }
-  return rows
-}
-
 async function resolveBlock(ctx: Context, run: Run, id: string) {
   const { execution, review, plan, source, directory } = run
   const state = await execution.inspect()
@@ -150,29 +96,21 @@ async function resolveBlock(ctx: Context, run: Run, id: string) {
   const pending = state.attempts.some((a) => a.packageId === id && active(a))
   const fix = !pending ? misplaced(source, plan.fingerprint, state, id) : undefined
   const rows: Row[] = [{ id: 'findings', label: id + ' · Findings', details: finding.details }]
+  const control = (key: string, label: string, action = key, ...notes: string[]) =>
+    rows.push({ id: key, action, label, details: [...notes, ...finding.details] })
   const permissions = state.attempts.filter(a => a.packageId === id && permissionBlock(a))
   const target = !pending && permissions.length === 1 ? permissions[0] : undefined
-  rows.push({ id: 'chat', label: 'Ask orchestrator', action: 'chat ' + id,
-    details: target ? ['Ask to install missing dependencies to dispatch the resolver here. It can use the network and local shell. Verified inputs trigger a ' + target.agent + ' retry.', ...finding.details] : finding.details })
-  if (fix)
-    rows.push({
-      id: 'fix',
-      label: 'Apply verified fix',
-      action: 'fix',
-      tone: 'good',
-      details: [
-        fix.description,
-        fix.evidence,
-        'The coordinator rechecks file ownership and contents before acting. Resume to repeat checks.',
-      ],
-    })
+  const retryNote = target ? ['Ask to install missing dependencies to dispatch the resolver here. It can use the network and local shell. Verified inputs trigger a ' + target.agent + ' retry.'] : []
+  control('chat', 'Ask orchestrator', 'chat ' + id, ...retryNote)
+  if (fix) rows.push({ id: 'fix', label: 'Apply verified fix', action: 'fix', tone: 'good',
+    details: [fix.description, fix.evidence, 'The coordinator rechecks file ownership and contents before acting. Resume to repeat checks.'] })
   const steps = state.attempts.filter((a) =>
     round && !round.stale && a.packageId === id && a.round === round.round && a.stage &&
     (a.state === 'blocked' || (a.state === 'uncertain' && !['simplify', 'document'].includes(a.stage))),
   )
   if (!pending && steps.some(step => step.stage === 'simplify' && step.state === 'blocked'))
-    rows.push({ id: 'scope', action: 'scope', label: 'Review additional files',
-      details: ['On Resume, independently assess up to five additional tracked source or test files before retrying simplification.', ...finding.details] })
+    control('scope', 'Review additional files', 'scope',
+      'On Resume, independently assess up to five additional tracked source or test files before retrying simplification.')
   for (const step of steps) {
     for (const mode of ['Retry', 'Skip']) {
       if (mode === 'Skip' && !canSkip(step.stage, round?.reworking)) continue
@@ -194,35 +132,17 @@ async function resolveBlock(ctx: Context, run: Run, id: string) {
     }
   }
   if (!pending && !round?.stale) {
-    if (!permissions.length) rows.push({
-      id: 'guide',
-      label: 'Give instructions',
-      action: 'guide',
-      details: ['Send a scoped correction to the worker on resume.', ...finding.details],
-    })
-    if (round)
-      rows.push({
-        id: 'retry',
-        label: 'Repeat checks',
-        action: 'repeat',
-        details: ['Repeat the package review after a manual correction.', ...finding.details],
-      })
+    if (!permissions.length) control('guide', 'Give instructions', 'guide', 'Send a scoped correction to the worker on resume.')
+    if (round) control('retry', 'Repeat checks', 'repeat', 'Repeat the package review after a manual correction.')
     else
       for (const a of state.attempts.filter((a) => a.packageId === id && !a.stage && a.state === 'blocked')) {
-        for (const mode of ['retry', 'reverify'])
-          rows.push({
-            id: mode + a.task,
-            label: (mode === 'retry' ? 'Retry worker · ' : 'Reverify · ') + a.task,
-            action: mode + ' ' + a.task,
-            details: finding.details,
-          })
+        control('retry' + a.task, 'Retry worker · ' + a.task, 'retry ' + a.task)
+        control('reverify' + a.task, 'Reverify · ' + a.task, 'reverify ' + a.task)
       }
   }
-  rows.push(
-    { id: 'plan', label: 'Edit plan', action: 'edit', details: finding.details },
-  )
+  control('plan', 'Edit plan', 'edit')
   if (canOpenNeovim && state.workspaces.some(w => w.packageId === id))
-    rows.push({ id: 'nvim', action: 'nvim ' + id, label: 'Open Neovim', details: finding.details })
+    control('nvim', 'Open Neovim', 'nvim ' + id)
   const action = await show(ctx, rows, {})
   if (!action) return
   const [mode, requestId] = action.split(' ')

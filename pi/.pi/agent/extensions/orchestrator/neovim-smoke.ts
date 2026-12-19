@@ -71,7 +71,8 @@ test('review five selections in three Neovim windows and submit one edited chat'
     process.env.TMUX = server + ',' + tmux('display-message', '-p', '#{pid}') + ',0'
     process.env.TMUX_PANE = tmux('display-message', '-p', '#{pane_id}')
     const { open } = await import('./run.ts')
-    const { perform, rowsFor } = await import('./panel.ts')
+    const { perform } = await import('./panel.ts')
+    const { rowsFor } = await import('./view.ts')
     const pool = new Pool()
     const ctx = { cwd, ui: {}, isProjectTrusted: () => true } as Context
     for (const id of ['A', 'B']) {
