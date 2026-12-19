@@ -2,18 +2,15 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { temporaryDirectory, testCheckout } from './test-fixture.ts'
+import { boundTestPlan, overrideEnv, temporaryDirectory, testCheckout } from './test-fixture.ts'
 import { git } from './binding.ts'
-import { setup } from './environment.ts'
+import { configure, setup, setupPreview, slotLimit } from './environment.ts'
+import { trialBus } from './trial-bus.ts'
+import { attention } from './attention.ts'
 
 test('trusted environment provisioning, isolation, recovery and invalidation', async t => {
   const { temp, cwd: project } = testCheckout(t)
-  const old = process.env.PI_CODING_AGENT_DIR
-  process.env.PI_CODING_AGENT_DIR = join(temp, 'pi')
-  t.after(() => {
-    if (old === undefined) delete process.env.PI_CODING_AGENT_DIR
-    else process.env.PI_CODING_AGENT_DIR = old
-  })
+  overrideEnv(t, { PI_CODING_AGENT_DIR: join(temp, 'pi') })
   mkdirSync(join(project, '.pi'))
   const path = join(project, '.pi/environment.toml')
   const tree = (name: string) => {
@@ -93,7 +90,6 @@ commands = ['echo "$PI_PORT" >> result']`)
 
 test('environment editor validates and saves on submit', async t => {
   const project = temporaryDirectory(t)
-  const { configure, slotLimit } = await import('./environment.ts')
   const edit = (value?: string) => configure(project, { editor: async () => value })
   assert.equal(slotLimit(project), 8)
   await assert.rejects(edit('[scheduler]\nslots=0'), /positive integer/)
@@ -116,26 +112,10 @@ test('environment editor validates and saves on submit', async t => {
 })
 
 test('background setup releases the reservation and waits for a current operator decision', async t => {
-  const { bindPlan, reviewPlan } = await import('./binding.ts')
-  const { ensureIntegration } = await import('./integration.ts')
   const { executionController } = await import('./scheduler.ts')
-  const { trialBus } = await import('./trial-bus.ts')
-  const { attention } = await import('./attention.ts')
-  const { setupPreview } = await import('./environment.ts')
-  const { temp, cwd } = testCheckout(t)
-  const old = process.env.PI_CODING_AGENT_DIR
-  process.env.PI_CODING_AGENT_DIR = join(temp, 'pi')
-  t.after(() => {
-    if (old === undefined) delete process.env.PI_CODING_AGENT_DIR
-    else process.env.PI_CODING_AGENT_DIR = old
-  })
-  const directory = join(temp, 'state')
-  const source = { cwd, path: 'example.md' }
-  git(cwd, 'switch', '--detach', 'HEAD')
-  writeFileSync(join(cwd, source.path), '# Example\n## WP1 — Check\n- [ ] T1 — Check\n  - Done when: Checked\n')
-  const plan = reviewPlan(source)
-  await bindPlan(directory, source, plan.fingerprint)
-  ensureIntegration(directory, source)
+  const { temp, cwd, directory, source, plan } = await boundTestPlan(t,
+    '# Example\n## WP1 — Check\n- [ ] T1 — Check\n  - Done when: Checked\n', { detached: true, stateDirectory: 'state' })
+  overrideEnv(t, { PI_CODING_AGENT_DIR: join(temp, 'pi') })
   const trial = trialBus()
   const noPrompt = async () => assert.fail('Unexpected prompt')
   const connect = () => executionController(trial.bus, directory, source, undefined, undefined, undefined,

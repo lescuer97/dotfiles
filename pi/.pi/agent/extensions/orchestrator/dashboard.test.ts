@@ -1,8 +1,10 @@
-import { readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createBroker } from './broker.ts'
 import { perform, type Run } from './panel.ts'
-import { temporaryDirectory } from './test-fixture.ts'
+import { overrideEnv, temporaryDirectory, testCheckout } from './test-fixture.ts'
+import { git } from './binding.ts'
+import { setup, SetupRequired } from './environment.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
@@ -58,9 +60,7 @@ for (const mode of ['enter', 'click']) test(mode + ' submits once across page tr
 
 for (const fail of [false, true]) test('general chat keeps later arrivals on ' + (fail ? 'failure' : 'success'), async t => {
   const cwd = temporaryDirectory(t)
-  const previous = process.env.PATH
-  process.env.PATH = cwd + ':' + previous
-  t.after(() => { process.env.PATH = previous })
+  overrideEnv(t, { PATH: cwd + ':' + process.env.PATH })
   writeFileSync(join(cwd, 'pi'), '#!/bin/sh\ncat >> input\n' + (fail ? 'exit 1' : 'echo answer'), { mode: 0o700 })
   writeFileSync(join(cwd, 'a'), 'x')
   const { broker, draft } = createBroker('A', async () => cwd)
@@ -150,21 +150,12 @@ test('Request changes shares the live Neovim draft and restores all text on decl
 })
 
 test('background setup leaves chat mounted and editable until the operator opens its finding', async t => {
-  const { testCheckout } = await import('./test-fixture.ts')
-  const { git } = await import('./binding.ts')
-  const { mkdirSync } = await import('node:fs')
-  const { setup, SetupRequired } = await import('./environment.ts')
   const { temp, cwd } = testCheckout(t)
   const tree = join(temp, 'worker')
   git(cwd, 'worktree', 'add', '--detach', '--no-checkout', tree, 'HEAD')
   mkdirSync(join(cwd, '.pi'))
   writeFileSync(join(cwd, '.pi/environment.toml'), '[worker]\ncommands=["exit 1"]')
-  const old = process.env.PI_CODING_AGENT_DIR
-  process.env.PI_CODING_AGENT_DIR = join(temp, 'agent')
-  t.after(() => {
-    if (old === undefined) delete process.env.PI_CODING_AGENT_DIR
-    else process.env.PI_CODING_AGENT_DIR = old
-  })
+  overrideEnv(t, { PI_CODING_AGENT_DIR: join(temp, 'agent') })
   let shell!: Component
   const tui = { terminal: { rows: 24 }, requestRender() {} } as unknown as TUI
   const { ctx, open } = dashboard({ ui: {

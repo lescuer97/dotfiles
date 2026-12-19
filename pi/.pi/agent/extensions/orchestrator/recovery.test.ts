@@ -4,14 +4,12 @@ import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { testCheckout } from './test-fixture.ts'
-import { bindPlan, git, reviewPlan } from './binding.ts'
-import { trialBus } from './trial-bus.ts'
+import { boundTestPlan } from './test-fixture.ts'
+import { nativeReport, trialBus } from './trial-bus.ts'
 import { actionFixture } from './actions-fixture.ts'
 import { history } from './chat.ts'
 import { attention } from './attention.ts'
 import { SetupRequired } from './environment.ts'
-import { ensureIntegration } from './integration.ts'
 import { executionController } from './scheduler.ts'
 
 async function checkExport(t: TestContext, limit?: number) {
@@ -25,14 +23,8 @@ const missingFixture = { check: 'Exports persist', passed: false, category: 'per
 const fixtureLock = '{"packages":{"node_modules/export-fixture":{"version":"1.0.0"}}}'
 
 test('retry preserves edits, archives failed checks, and requires resume and independent debug', {timeout: 90000}, async t => {
-  const { temp: root, cwd } = testCheckout(t)
-  git(cwd, 'switch', '--detach', 'HEAD')
-  const source = {cwd, path: 'example.md'}
-  writeFileSync(join(cwd, source.path), '## WP1 — Save\n- [ ] T1 — Save filters\n  - Done when: Filters persist\n')
-  const plan = reviewPlan(source)
-  const directory = join(root, 'state')
-  await bindPlan(directory, source, plan.fingerprint)
-  ensureIntegration(directory, source)
+  const { directory, source, plan } = await boundTestPlan(t,
+    '## WP1 — Save\n- [ ] T1 — Save filters\n  - Done when: Filters persist\n', { detached: true, stateDirectory: 'state' })
   const { bus, calls } = trialBus()
   const controller = executionController(bus, directory, source)
   const tree = await controller.provision('WP1', plan.head)
@@ -74,21 +66,15 @@ test('retry preserves edits, archives failed checks, and requires resume and ind
 })
 
 test('resume replays a proven early report through worker settlement exactly once', { timeout: 90000 }, async t => {
-  const { temp, cwd } = testCheckout(t)
-  git(cwd, 'switch', '--detach', 'HEAD')
-  const source = { cwd, path: 'example.md' }
-  writeFileSync(join(cwd, source.path), '## WP1 — Search\n- [ ] T1 — Save filters\n  - Done when: Filters persist\n')
-  const plan = reviewPlan(source)
-  const directory = join(temp, 'state')
-  await bindPlan(directory, source, plan.fingerprint)
-  ensureIntegration(directory, source)
+  const { cwd, directory, source, plan } = await boundTestPlan(t,
+    '## WP1 — Search\n- [ ] T1 — Save filters\n  - Done when: Filters persist\n', { detached: true, stateDirectory: 'state' })
   const trial = trialBus()
   const controller = executionController(trial.bus, directory, source)
   await controller.provision('WP1', plan.head)
   const [runId] = await controller.start()
   const { toolCallId } = trial.calls[0]
-  assert.equal(await controller.native(runId, { runId, toolCallId, mode: 'single', success: true, state: 'complete',
-    results: [{ agent: 'worker', success: true, output: JSON.stringify({ implemented: true, summary: 'ready' }) }] }), false)
+  assert.equal(await controller.native(runId,
+    nativeReport({ runId, toolCallId, agent: 'worker' }, { implemented: true, summary: 'ready' })), false)
   const reopened = executionController(trial.bus, directory, source)
   const { broker } = createBroker('recovery', async () => cwd)
   t.after(() => broker.stop())

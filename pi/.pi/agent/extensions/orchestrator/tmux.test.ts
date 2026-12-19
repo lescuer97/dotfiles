@@ -2,19 +2,11 @@ import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { temporaryDirectory } from './test-fixture.ts'
+import { overrideEnv, temporaryDirectory } from './test-fixture.ts'
 
 test('one review window targets its own pane and keeps editor context out of Lazygit', async t => {
   const bin = temporaryDirectory(t)
-  const overrides = { PATH: bin, TMUX: 'fixture', TMUX_PANE: '%1', PI_WORK_PACKAGE_ID: 'WP9' }
-  const previous = Object.entries(overrides).map(([key]) => [key, process.env[key]] as const)
-  Object.assign(process.env, overrides)
-  t.after(() => {
-    for (const [key, value] of previous) {
-      if (value === undefined) delete process.env[key]
-      else process.env[key] = value
-    }
-  })
+  overrideEnv(t, { PATH: bin, TMUX: 'fixture', TMUX_PANE: '%1', PI_WORK_PACKAGE_ID: 'WP9' })
   const executable = (name: string, script = 'exit 1') =>
     writeFileSync(join(bin, name), '#!/bin/sh\n' + script, { mode: 0o700 })
   const tools = (stage: string) => import('./tmux.ts?' + stage) as Promise<typeof import('./tmux.ts')>

@@ -3,12 +3,18 @@ import { randomUUID } from 'node:crypto'
 import type { ParentBus } from './rpc.ts'
 
 type Launch = { agent: string; cwd: string; task: string }
+type Job = Launch & { runId: string; toolCallId: string }
 type Request = { method: 'spawn'; params: Launch } | { method: 'status' | 'stop'; params: { id: string } } |
   { method: 'ping'; params: object } | { method: 'steer'; params: { id: string; message: string } }
 
+export function nativeReport({ runId, toolCallId, agent }: Pick<Job, 'runId' | 'toolCallId' | 'agent'>, body: object) {
+  return { runId, toolCallId, mode: 'single', success: true, state: 'complete',
+    results: [{ agent, success: true, output: JSON.stringify(body) }] }
+}
+
 export function trialBus() {
   const listeners = new Map<string, (value: unknown) => void>()
-  const calls: (Launch & { runId: string; toolCallId: string })[] = []
+  const calls: Job[] = []
   const methods: string[] = []
   const steering: { id: string; message: string }[] = []
   const bus: ParentBus = {

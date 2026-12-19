@@ -11,7 +11,7 @@ import { reviewPlan } from './binding.ts'
 import type { Context } from './host.ts'
 import { Pool } from './pool.ts'
 import type { Run } from './panel.ts'
-import { testCheckout } from './test-fixture.ts'
+import { overrideEnv, testCheckout } from './test-fixture.ts'
 
 const reviewModule = resolve('../../../../../nvim/.config/nvim/lua/custom/orchestrator.lua')
 
@@ -61,17 +61,8 @@ test('review five selections in three Neovim windows and submit one edited chat'
       'vim.env.PI_WORK_PACKAGE_ID)',
     LG_CONFIG_FILE: join(temp, 'lazygit.yml'),
   }
-  const previous = [...Object.keys(overrides), 'TMUX', 'TMUX_PANE'].map(key => [key, process.env[key]] as const)
-  t.after(() => {
-    for (const [key, value] of previous) {
-      if (value === undefined) delete process.env[key]
-      else process.env[key] = value
-    }
-  })
-  Object.assign(process.env, overrides)
+  overrideEnv(t, { ...overrides, TMUX: undefined, TMUX_PANE: undefined })
   writeFileSync(overrides.LG_CONFIG_FILE, 'git:\n  autoFetch: false\ndisableStartupPopups: true\n')
-  delete process.env.TMUX
-  delete process.env.TMUX_PANE
   const input = join(temp, 'submitted')
   writeFileSync(join(temp, 'pi'), `#!/bin/sh\ncat >> "${input}"\nprintf '%s\\n' '{"answer":"answered"}'\n`, { mode: 0o700 })
   tmux('-f', '/dev/null', 'new-session', '-d', '-x', '220', '-y', '42', '-s', 'review', '/bin/sleep', '90')

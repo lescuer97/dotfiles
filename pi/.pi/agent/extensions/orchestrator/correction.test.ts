@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { testCheckout } from './test-fixture.ts'
+import { boundTestPlan, testCheckout } from './test-fixture.ts'
 import { bindPlan, git, reviewPlan } from './binding.ts'
-import { trialBus } from './trial-bus.ts'
+import { nativeReport, trialBus } from './trial-bus.ts'
 import { ensureIntegration } from './integration.ts'
 import { executionController } from './scheduler.ts'
 
@@ -90,9 +90,6 @@ test('corrections stop after three attempts and require human input before resum
 })
 
 test('a same-package conflict gets independent diagnosis, a scoped repair and fresh regression checks', {timeout: 90000}, async t => {
-  const { temp: root, cwd } = testCheckout(t)
-  git(cwd, 'switch', '--detach', 'HEAD')
-  const source = {cwd, path: 'example.md'}
   const markdown = `# Keep saved filters private
 ## WP1 — Save and reopen
 - [ ] T1 — Save for the current owner
@@ -106,11 +103,7 @@ test('a same-package conflict gets independent diagnosis, a scoped repair and fr
 ## WP2 — Separate export
 - [ ] T4 — Export records
   - Done when: Export is complete`
-  writeFileSync(join(cwd, source.path), markdown)
-  const plan = reviewPlan(source)
-  const dir = join(root, 'state')
-  await bindPlan(dir, source, plan.fingerprint)
-  ensureIntegration(dir, source)
+  const { cwd, directory: dir, source, plan } = await boundTestPlan(t, markdown, { detached: true, stateDirectory: 'state' })
   const trial = trialBus()
   trial.observed = true
   const { bus, calls } = trial
@@ -120,8 +113,7 @@ test('a same-package conflict gets independent diagnosis, a scoped repair and fr
     const job = calls.at(-1)!
     assert.equal(job.agent, agent)
     assert.equal(job.cwd, tree.cwd)
-    assert.ok(await c.native(job.runId, { runId: job.runId, toolCallId: job.toolCallId, mode:'single',
-      success:true, state:'complete', results:[{agent, success:true, output:JSON.stringify(body)}] }))
+    assert.ok(await c.native(job.runId, nativeReport(job, body)))
   }
   const pass = (check: string) => respond('debug', {check, passed:true, evidence:'fixture passed'})
   await c.start()

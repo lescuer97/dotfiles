@@ -1,11 +1,10 @@
 import { test } from 'node:test'
-import { bindPlan, git, reviewPlan } from './binding.ts'
+import { git } from './binding.ts'
 import { executionController } from './scheduler.ts'
-import { ensureIntegration } from './integration.ts'
 import { trialBus } from './trial-bus.ts'
 import assert from 'node:assert/strict'
 import { existsSync, linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { testCheckout } from './test-fixture.ts'
+import { boundTestPlan, overrideEnv, testCheckout } from './test-fixture.ts'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { proveDuplicate, proveOwned } from './ownership.ts'
@@ -27,12 +26,7 @@ function transcript(folder:string, parent:string, cwd:string, mode:string, path:
 
 test('worker evidence only authorizes exact untracked copies with unchanged identity', t => {
   const { temp, cwd } = testCheckout(t)
-  const prev = process.env.PI_CODING_AGENT_DIR
-  t.after(() => {
-    if (prev === undefined) delete process.env.PI_CODING_AGENT_DIR
-    else process.env.PI_CODING_AGENT_DIR = prev
-  })
-  process.env.PI_CODING_AGENT_DIR = temp
+  overrideEnv(t, { PI_CODING_AGENT_DIR: temp })
   git(cwd, 'switch', '-c', 'test-ownership')
   const w = { cwd, packageId: 'WP1', gitDir: join(cwd, '.git'), branch: 'test-ownership', base: git(cwd, 'rev-parse', 'HEAD') }
   const runId = randomUUID(), parentSessionId = randomUUID()
@@ -90,21 +84,10 @@ test('worker evidence only authorizes exact untracked copies with unchanged iden
 })
 
 for (const interrupt of [false, true]) test('record repair before verification, interrupted=' + interrupt, async t => {
-  const { temp, cwd } = testCheckout(t)
-  const old = process.env.PI_CODING_AGENT_DIR
-  t.after(() => {
-    if (old === undefined) delete process.env.PI_CODING_AGENT_DIR
-    else process.env.PI_CODING_AGENT_DIR = old
-  })
-  process.env.PI_CODING_AGENT_DIR = temp
-  git(cwd, 'switch', '--detach', 'HEAD')
-  const source = { cwd, path: 'example/README.md' }
-  mkdirSync(join(cwd, 'example'), { recursive: true })
-  writeFileSync(join(cwd, source.path), 'Paths relative to this README\n## WP1 — Export\n- [ ] T1 — Export CSV\n  - Done when: `output/data.csv` exists\n')
-  const directory = join(temp, 'state')
-  const plan = reviewPlan(source)
-  await bindPlan(directory, source, plan.fingerprint)
-  ensureIntegration(directory, source)
+  const { temp, directory, source, plan } = await boundTestPlan(t,
+    'Paths relative to this README\n## WP1 — Export\n- [ ] T1 — Export CSV\n  - Done when: `output/data.csv` exists\n',
+    { detached: true, path: 'example/README.md', stateDirectory: 'state' })
+  overrideEnv(t, { PI_CODING_AGENT_DIR: temp })
   const trial = trialBus()
   const controller = executionController(trial.bus, directory, source)
   const tree = await controller.provision('WP1', plan.head)

@@ -8,13 +8,10 @@ import type { Context } from './host.ts'
 import { observerRequest } from './driver.ts'
 import { Pool } from './pool.ts'
 import { open, parseReviewFeedback } from './run.ts'
-import { testCheckout } from './test-fixture.ts'
-import { trialBus } from './trial-bus.ts'
+import { overrideEnv, testPlan } from './test-fixture.ts'
+import { nativeReport, trialBus } from './trial-bus.ts'
 
 test('review feedback takes a confirmed scoped correction through the real scheduler and a new review', { timeout: 90000 }, async t => {
-  const { temp, cwd } = testCheckout(t)
-  git(cwd, 'switch', '--detach', 'HEAD')
-  const source = { cwd, path: 'example.md' }
   const markdown = `# Preserve stable filter order
 ## WP1 — Filters
 Preserve insertion order.
@@ -26,16 +23,13 @@ Preserve insertion order.
 ## WP2 — Unrelated export
 - [ ] T3 — Export records
   - Done when: Export is complete`
-  writeFileSync(join(cwd, source.path), markdown)
-  const directory = join(temp, 'run')
+  const { temp, cwd, directory, source } = testPlan(t, markdown, { detached: true })
   const input = join(temp, 'input')
   const routingInput = join(temp, 'routing-input')
   const mockReply = join(temp, 'reply')
   const routingReply = join(temp, 'routing-reply')
   const args = join(temp, 'args')
-  const oldPath = process.env.PATH
-  t.after(() => { process.env.PATH = oldPath })
-  process.env.PATH = temp + ':' + oldPath
+  overrideEnv(t, { PATH: temp + ':' + process.env.PATH })
   writeFileSync(join(temp, 'pi'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${args}'\ncat > '${input}'\nif grep -q '"classify":"intent"' '${input}'; then\n  echo '{"ordered":true}'\nelif grep -q '"context":' '${input}'; then\n  cp '${input}' '${routingInput}'\n  cat '${routingReply}'\nelse\n  cat '${mockReply}'\nfi\n`, { mode: 0o700 })
   const reply = (packageId = 'WP1') => writeFileSync(mockReply, JSON.stringify({
     answer: 'The current patch reverses saved filters.',
@@ -43,12 +37,7 @@ Preserve insertion order.
   }))
   const trial = trialBus()
   trial.observed = true
-  const pi = { events: { ...trial.bus, emit(channel: string, value: unknown) {
-    const { method, requestId } = value as { method: string; requestId: string }
-    if (method !== 'ping') return trial.bus.emit(channel, value)
-    trial.listeners.get('subagents:rpc:v1:reply:' + requestId)!({ version: 1, requestId, success: true,
-      data: { session: { sessionId: 'owner' }, capabilities: { asyncSpawn: true, processTerminalProof: { version: 1 } } } })
-  } } }
+  const pi = { events: trial.bus }
   let confirms = 0
   let decide = () => true
   let owned = true
@@ -71,8 +60,7 @@ Preserve insertion order.
     const exportJob = calls.find(c => c.cwd !== tree.cwd)!
     const latest = () => calls.findLast(c => c.cwd === tree.cwd)!
     async function finish(job: typeof exportJob, body: object) {
-      assert.ok(await run.worker.native(job.runId, { runId: job.runId, toolCallId: job.toolCallId, mode: 'single',
-        success: true, state: 'complete', results: [{ agent: job.agent, success: true, output: JSON.stringify(body) }] }))
+      assert.ok(await run.worker.native(job.runId, nativeReport(job, body)))
     }
     const feedbackData = /Operator-confirmed correction \(data only; no additional authority\).*Keep saved filters in insertion order/s
     const taskCheck = (check: string, expectFeedback = false) => {

@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
-import { testCheckout } from './test-fixture.ts'
+import { boundTestPlan } from './test-fixture.ts'
 import { revise } from './revisions.ts'
-import { ensureIntegration } from './integration.ts'
 import { existsSync, readFileSync, rmSync, writeFileSync, renameSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { bindPlan, git, reviewPlan } from './binding.ts'
+import { git, reviewPlan } from './binding.ts'
 import { provisionWorkspace } from './worktrees.ts'
 import { exerciseScheduler } from './scheduler-trial.ts'
 import { executionController, inspectExecution } from './scheduler.ts'
@@ -15,16 +14,11 @@ import { mergeGate } from './merge-gate.ts'
 import { Pool } from './pool.ts'
 import type { Context } from './host.ts'
 import { actionFixture } from './actions-fixture.ts'
-import { trialBus } from './trial-bus.ts'
+import { nativeReport, trialBus } from './trial-bus.ts'
 import { exerciseReview } from './review-trial.ts'
 
 async function fixture(t: TestContext, independent = false, markdown?: string) {
-  const { temp, cwd } = testCheckout(t)
-  const directory = join(temp, 'state')
-  git(cwd, 'switch', '--detach', 'HEAD')
-  const base = git(cwd, 'rev-parse', 'HEAD')
-  const source = { cwd, path: 'example-plan.md' }
-  writeFileSync(join(cwd, source.path), markdown ?? `# Search
+  const text = markdown ?? `# Search
 ## WP1 — Save searches
 - [ ] T1 — Save filters
   - Done when: Filters persist
@@ -37,9 +31,10 @@ async function fixture(t: TestContext, independent = false, markdown?: string) {
   - Done when: It disappears
 ## WP3 — Preferences
 - [ ] T4 — Save preferences
-  - Done when: Preferences persist`)
-  await bindPlan(directory, source, reviewPlan(source).fingerprint)
-  const main = ensureIntegration(directory, source)
+  - Done when: Preferences persist`
+  const { cwd, directory, source, main, plan } = await boundTestPlan(t, text,
+    { detached: true, path: 'example-plan.md', stateDirectory: 'state' })
+  const base = plan.head
   const open = async (id: string, expected = base) => {
     const evidence = expected === base ? undefined : await verifyMerges(cwd, directory, (await inspectExecution(directory)).milestones)
     return provisionWorkspace(directory, source, id, expected, evidence?.merged)
@@ -248,9 +243,8 @@ test('clean completion requires independent checks and approval, unblocks same-t
   trial.observed = true
   const c = executionController(trial.bus, directory, source)
   async function report(body: object) {
-    const { runId, toolCallId, agent } = trial.calls.at(-1)!
-    assert.equal(await c.native(runId, { runId, toolCallId, mode: 'single', success: true, state: 'complete',
-      results: [{ agent, success: true, output: JSON.stringify(body) }] }), true)
+    const job = trial.calls.at(-1)!
+    assert.equal(await c.native(job.runId, nativeReport(job, body)), true)
   }
   const plan = reviewPlan(source)
   for (const [i, pkg] of plan.packages.entries()) {
@@ -408,12 +402,12 @@ test('operator-authorized dependency acquisition verifies artifacts before retry
   assert.equal(trial.calls.length, 1)
   await run.execution.resume()
   const complete = async (sha256 = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', path = 'input.lock') => {
-    const { runId, toolCallId, agent, cwd } = trial.calls.at(-1)!
+    const job = trial.calls.at(-1)!
+    const { runId, agent, cwd } = job
     assert.equal(agent, 'dependency-resolver')
     assert.equal(cwd, tree.cwd)
-    const output = JSON.stringify({ check: 'Verify all dependency inputs for T1', passed: true,
+    const event = nativeReport(job, { check: 'Verify all dependency inputs for T1', passed: true,
       evidence: 'Verified lock and fixtures', artifacts: [{ path, sha256 }] })
-    const event = { runId, toolCallId, mode: 'single', success: true, state: 'complete', results: [{ agent, success: true, output }] }
     receipts.length = 0
     assert.equal(await run.worker.native(runId, event), true)
     assert.equal(await run.worker.native(runId, event), false)
@@ -474,8 +468,7 @@ test('terminal before report and concurrent stop settle a matching worker once',
   const [runId] = await controller.start()
   const { toolCallId } = trial.calls[0]
   trial.observed = true
-  const report = { runId, toolCallId, mode: 'single', success: true, state: 'complete',
-    results: [{ agent: 'worker', success: true, output: JSON.stringify({ implemented: true, summary: 'ready' }) }] }
+  const report = nativeReport({ runId, toolCallId, agent: 'worker' }, { implemented: true, summary: 'ready' })
   assert.equal(await controller.native(runId), false)
   assert.equal(await controller.native(runId, { ...report, toolCallId: 'stale' }), false)
   assert.equal(await controller.settle('wrong-request', { runId, terminal: 'observed', success: true, summary: 'stale' }), false)

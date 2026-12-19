@@ -6,6 +6,7 @@ import { connect, Server } from 'node:net'
 import { dirname } from 'node:path'
 import { test } from 'node:test'
 import { listenSocket } from './socket.ts'
+import { assertSocketUnavailable } from './test-fixture.ts'
 
 test('socket accepts a connection, sends zero bytes and closes once', async t => {
   const listener = await listenSocket()
@@ -20,14 +21,8 @@ test('socket accepts a connection, sends zero bytes and closes once', async t =>
   assert.equal(client.bytesRead, 0)
 
   await Promise.all([listener.close(), listener.close()])
-  await assertUnavailable(listener.path)
+  await assertSocketUnavailable(listener.path)
 })
-
-function assertUnavailable(path: string) {
-  const client = connect(path)
-  return assert.rejects(once(client, 'connect', { signal: AbortSignal.timeout(2000) }),
-    { code: path.startsWith('\0') ? 'ECONNREFUSED' : 'ENOENT' }).finally(() => client.destroy())
-}
 
 test('shutdown disconnects an idle client even with a custom handler', async t => {
   let resolve!: () => void
@@ -40,7 +35,7 @@ test('shutdown disconnects an idle client even with a custom handler', async t =
   await accepted
   await listener.close()
   await closed
-  await assertUnavailable(listener.path)
+  await assertSocketUnavailable(listener.path)
 })
 
 test('pathname fallback keeps a private short directory and removes it on close or bind failure', async t => {
@@ -64,7 +59,7 @@ test('pathname fallback keeps a private short directory and removes it on close 
   assert.ok(statSync(other.path).isSocket())
   await other.close()
   assert.equal(existsSync(dirname(other.path)), false)
-  await assertUnavailable(other.path)
+  await assertSocketUnavailable(other.path)
 })
 
 test('Linux releases the abstract address after SIGKILL', { skip: process.platform !== 'linux', timeout: 5000 }, async t => {
@@ -82,7 +77,7 @@ test('Linux releases the abstract address after SIGKILL', { skip: process.platfo
   const closed = once(child, 'exit', { signal: AbortSignal.timeout(2000) })
   assert.ok(child.kill('SIGKILL'))
   assert.deepEqual(await closed, [null, 'SIGKILL'])
-  await assertUnavailable(path)
+  await assertSocketUnavailable(path)
 })
 
 test('after binding, accept errors reach the owner without crashing the host', async t => {
@@ -95,5 +90,5 @@ test('after binding, accept errors reach the owner without crashing the host', a
   server.emit('error', error)
   assert.deepEqual(errors, [error])
   await listener.close()
-  await assertUnavailable(listener.path)
+  await assertSocketUnavailable(listener.path)
 })

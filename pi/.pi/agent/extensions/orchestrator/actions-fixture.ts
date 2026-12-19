@@ -1,13 +1,13 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { TestContext } from 'node:test'
-import { git, reviewPlan } from './binding.ts'
+import { reviewPlan } from './binding.ts'
 import type { Receipt } from './broker.ts'
 import type { Context } from './host.ts'
 import { Pool } from './pool.ts'
 import { open } from './run.ts'
-import { testCheckout } from './test-fixture.ts'
-import { trialBus } from './trial-bus.ts'
+import { overrideEnv, testPlan } from './test-fixture.ts'
+import { nativeReport, trialBus } from './trial-bus.ts'
 
 export async function actionFixture(t: TestContext, limit = 2, markdown = `# Existing checks
 ## WP2 — Export
@@ -16,18 +16,12 @@ export async function actionFixture(t: TestContext, limit = 2, markdown = `# Exi
 ## WP3 — Preferences
 - [ ] T5 — Save preferences
   - Done when: Preferences persist`) {
-  const { temp, cwd } = testCheckout(t)
-  git(cwd, 'switch', '--detach', 'HEAD')
-  const source = { cwd, path: 'example.md' }
-  writeFileSync(join(cwd, source.path), markdown)
-  const directory = join(temp, 'run')
+  const { temp, cwd, source, directory } = testPlan(t, markdown, { detached: true })
   const input = join(temp, 'input')
   const intentInput = join(temp, 'intent-input')
   const response = join(temp, 'response')
   const gate = join(temp, 'gate')
-  const oldPath = process.env.PATH
-  process.env.PATH = temp + ':' + oldPath
-  t.after(() => { process.env.PATH = oldPath })
+  overrideEnv(t, { PATH: temp + ':' + process.env.PATH })
   writeFileSync(join(temp, 'pi'), `#!/usr/bin/env node
 const fs = require('node:fs')
 const input = JSON.parse(fs.readFileSync(0, 'utf8'))
@@ -72,15 +66,12 @@ if (reply.wait) {
   const evidence = () => JSON.parse(readFileSync(input, 'utf8'))
   const intent = () => JSON.parse(readFileSync(intentInput, 'utf8'))
   const release = () => writeFileSync(gate, '')
-  const report = (job: typeof trial.calls[number], body: object) => ({
-    runId: job.runId, toolCallId: job.toolCallId, mode: 'single', success: true, state: 'complete',
-    results: [{ agent: job.agent, success: true, output: JSON.stringify(body) }],
-  })
-  const finish = (job: typeof trial.calls[number], body: object) => run.worker.native(job.runId, report(job, body))
+  const finish = (job: typeof trial.calls[number], body: object) => run.worker.native(job.runId, nativeReport(job, body))
   async function startObserved() {
     await run.execution.start()
     trial.observed = true
     return trial.calls[0]
   }
-  return { temp, cwd, source, markdown, directory, attach, run, trial, control, receipts, reply, evidence, intent, release, report, finish, startObserved }
+  return { temp, cwd, source, markdown, directory, attach, run, trial, control, receipts, reply, evidence, intent, release,
+    report: nativeReport, finish, startObserved }
 }

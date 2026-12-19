@@ -6,6 +6,9 @@ import { choices } from './scheduler.ts'
 import { type Attempt, type Run, type reviewPlan } from './binding.ts'
 import { CapacityFull } from './rpc.ts'
 import { Pool } from './pool.ts'
+import { attention } from './attention.ts'
+import { boundTestPlan } from './test-fixture.ts'
+import { trialBus } from './trial-bus.ts'
 
 test('only consecutive matching failures on the owning bus count and recovery clears the finding', async t => {
   const { broker } = createBroker('test', async () => '')
@@ -138,21 +141,8 @@ test('missing activity is visible and a late reply cannot refresh a closed run',
 })
 
 test('a lost dispatch surfaces once and identical worker failures stop before a third automatic fix', async t => {
-  const { testCheckout } = await import('./test-fixture.ts')
-  const { trialBus } = await import('./trial-bus.ts')
   const { executionController } = await import('./scheduler.ts')
-  const { ensureIntegration } = await import('./integration.ts')
-  const { bindPlan, reviewPlan } = await import('./binding.ts')
-  const { attention } = await import('./attention.ts')
-  const { join } = await import('node:path')
-  const { writeFileSync } = await import('node:fs')
-  const { temp, cwd } = testCheckout(t)
-  const directory = join(temp, 'run')
-  const source = { cwd, path: 'example.md' }
-  writeFileSync(join(cwd, source.path), '## WP1 — Example\n- [ ] T1 — Task\n  - Done when: ready')
-  const plan = reviewPlan(source)
-  await bindPlan(directory, source, plan.fingerprint)
-  ensureIntegration(directory, source)
+  const { cwd, directory, source, plan } = await boundTestPlan(t)
   const pool = new Pool(1)
   const trial = trialBus()
   const { broker } = createBroker('test', async () => cwd)

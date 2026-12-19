@@ -2,6 +2,10 @@ import { CapacityFull } from './rpc.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Pool } from './pool.ts'
+import { createBroker, services } from './broker.ts'
+import { executionController } from './scheduler.ts'
+import { boundTestPlan } from './test-fixture.ts'
+import { trialBus } from './trial-bus.ts'
 
 function plan(pool: Pool, key: string, initial = 0) {
   let live = initial
@@ -132,21 +136,7 @@ test('timer and slot notification race, pause and detach cannot duplicate a laun
 })
 
 test('a released slot dispatches through the receiving plan and rechecks its trust', async t => {
-  const { createBroker, services } = await import('./broker.ts')
-  const { trialBus } = await import('./trial-bus.ts')
-  const { executionController } = await import('./scheduler.ts')
-  const { ensureIntegration } = await import('./integration.ts')
-  const { bindPlan, reviewPlan } = await import('./binding.ts')
-  const { testCheckout } = await import('./test-fixture.ts')
-  const { join } = await import('node:path')
-  const { writeFileSync } = await import('node:fs')
-  const { temp, cwd } = testCheckout(t)
-  const directory = join(temp, 'run')
-  const source = { cwd, path: 'example.md' }
-  writeFileSync(join(cwd, source.path), '## WP1 — Example\n- [ ] T1 — Task\n  - Done when: ready')
-  const approved = reviewPlan(source)
-  await bindPlan(directory, source, approved.fingerprint)
-  ensureIntegration(directory, source)
+  const { cwd, directory, source, plan: approved } = await boundTestPlan(t)
   const pool = new Pool(1)
   const a = plan(pool, 'A')
   await a.start()

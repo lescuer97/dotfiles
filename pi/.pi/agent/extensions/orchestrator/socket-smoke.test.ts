@@ -1,29 +1,18 @@
 import { ServiceBroker } from 'moleculer'
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
 import { existsSync, writeFileSync } from 'node:fs'
-import { connect, Server } from 'node:net'
+import { Server } from 'node:net'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { reviewPlan } from './binding.ts'
 import type { Context, Host } from './host.ts'
 import { Pool } from './pool.ts'
 import { open } from './run.ts'
-import { testCheckout } from './test-fixture.ts'
-
-async function probe(path: string) {
-  const client = connect(path)
-  try {
-    await once(client, 'connect', { signal: AbortSignal.timeout(2000) })
-  } finally {
-    client.destroy()
-  }
-}
+import { assertSocketUnavailable, probeSocket, testCheckout } from './test-fixture.ts'
 
 async function assertUnavailable(path: string) {
-  const abstract = path.startsWith('\0')
-  if (!abstract) assert.equal(existsSync(path), false)
-  await assert.rejects(probe(path), { code: abstract ? 'ECONNREFUSED' : 'ENOENT' })
+  if (!path.startsWith('\0')) assert.equal(existsSync(path), false)
+  await assertSocketUnavailable(path)
 }
 
 test('two attached plans accept independent local connections and clean up', async t => {
@@ -64,14 +53,14 @@ test('two attached plans accept independent local connections and clean up', asy
     assert.equal(subscribed, false)
     const failedPath = String(listen.mock.calls.at(-1)!.arguments[0])
     await assertUnavailable(failedPath)
-    await probe(a.socketPath)
-    await probe(b.socketPath)
+    await probeSocket(a.socketPath)
+    await probeSocket(b.socketPath)
     t.diagnostic('A and B connected')
     await Promise.all([a.close(), a.close()])
     assert.equal(a.broker.started, false)
     assert.deepEqual(await b.broker.call('orchestrator.ping', { orchestratorId: b.orchestratorId }), { online: true })
     await assertUnavailable(a.socketPath)
-    await probe(b.socketPath)
+    await probeSocket(b.socketPath)
     t.diagnostic('A closed, B reconnected')
   } finally {
     await Promise.all([a.close(), b?.close()])
