@@ -363,7 +363,7 @@ function coordinator(pi: Host, host: Context) {
     let outcome = 'Rejected'
     if (choice === 'accept') outcome = noChange ? 'Accepted without changes' : 'Created ' + finalBranch(plan.fingerprint)
     ctx.ui.notify(clean([outcome + '. Plan archived. Original checkout unchanged.',
-      ...finished.kept.map(path => 'Preserved worktree with ignored files · ' + path)].join('\n')))
+      ...finished.kept.map(path => 'Preserved worktree and branch · ' + path)].join('\n')))
     selectPlan(key, 'archived')
   }
   async function dispatch(action: string, key: string): Promise<void | boolean> {

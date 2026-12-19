@@ -1,13 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { temporaryDirectory } from './test-fixture.ts'
 import { join } from 'node:path'
 import { git, reviewPlan } from '../plans/binding.ts'
 import { ensureIntegration, integration } from '../workspace/integration.ts'
 import { accepted } from '../review/pull-requests.ts'
 import { planItem } from '../ui/lifecycle.ts'
-import { finishLocal } from '../review/cleanup.ts'
+import { finishLocal, pendingFinish } from '../review/cleanup.ts'
 import { finalRows } from '../ui/delivery.ts'
 import type { Context } from '../host.ts'
 
@@ -110,3 +110,127 @@ test(mode + (interrupted ? ' resumes after ref lock failure and preserves ignore
     assert.equal(git(cwd, 'rev-parse', 'codex/final-' + reviewPlan(source).fingerprint.slice(0, 12)), tip)
   } else assert.equal(git(cwd, 'branch', '--list', 'codex/*'), '')
 })
+
+for (const scenario of ['empty', 'initialized', 'changed pin'] as const) {
+  test(`delivery with pinned submodules: ${scenario}`, async t => {
+    const temp = temporaryDirectory(t)
+    const cwd = join(temp, 'project')
+    const module = join(temp, 'submodule')
+    const directory = join(temp, 'run')
+    const path = 'vendor/library'
+    for (const repo of [cwd, module]) {
+      git(temp, 'init', '-b', 'master', repo)
+      git(repo, 'config', 'user.name', 'Fixture')
+      git(repo, 'config', 'user.email', 'test@example.invalid')
+      writeFileSync(join(repo, 'code'), 'original')
+      git(repo, 'add', 'code')
+      git(repo, 'commit', '-m', 'Initial')
+    }
+    writeFileSync(join(module, '.gitignore'), 'target/\n')
+    git(module, 'add', '.gitignore')
+    git(module, 'commit', '-m', 'Ignore build outputs')
+    const pin = git(module, 'rev-parse', 'HEAD')
+    git(cwd, '-c', 'protocol.file.allow=always', 'submodule', 'add', '--', module, path)
+    git(cwd, 'commit', '-am', 'Pin library')
+    const base = git(cwd, 'rev-parse', 'HEAD')
+    writeFileSync(join(module, 'code'), 'later')
+    git(module, 'commit', '-am', 'Later library revision')
+    const later = git(module, 'rev-parse', 'HEAD')
+    const source = { cwd, path: 'scratch-plan.md' }
+    writeFileSync(join(cwd, source.path), '## WP1 — Save searches\n- [ ] T1 — Save\n  - Done when: Saved\n')
+    const main = ensureIntegration(directory, source)
+    const { branch: mainBranch, prefix } = integration(directory, reviewPlan(source))!
+    const branch = prefix + '/wp1-save'
+    const worker = join(directory, 'worktrees', 'wp1')
+    const milestone = 'orchestrator/abc123abc123/WP1'
+    const noChange = scenario === 'empty'
+    if (!noChange) {
+      writeFileSync(join(main, 'reviewed'), 'new file')
+      git(main, 'add', 'reviewed')
+      if (scenario === 'changed pin') git(main, 'update-index', '--cacheinfo', '160000,' + later + ',' + path)
+      git(main, 'commit', '-m', 'Reviewed package')
+      git(cwd, 'branch', milestone, git(main, 'rev-parse', 'HEAD'))
+    }
+    const tip = git(main, 'rev-parse', 'HEAD')
+    git(cwd, 'worktree', 'add', '-b', branch, worker, tip)
+    const gitDir = realpathSync(git(worker, 'rev-parse', '--absolute-git-dir'))
+    const state = {
+      corrections: [], retries: [], paused: true, attempts: [], reviews: [],
+      milestones: [{ packageId: 'WP1', tip, target: base, commitCount: noChange ? 0 : 1,
+        ...(noChange ? { noChange: { base, checks: [{ task: 'T1', requestId: 'fixture', check: 'Saved', evidence: 'Confirmed' }] } } :
+          { branch: milestone }) }],
+      workspaces: [{ packageId: 'WP1', base, branch, cwd: worker, gitDir }],
+    }
+    let confirmed = false
+    const ui = { confirm: async (_: string, detail: string) => {
+      assert.match(detail, /pinned submodules/)
+      return confirmed
+    } } as unknown as Context['ui']
+    const cleanup = () => finishLocal(source, directory, state, ui, noChange ? 'reject' : 'accept')
+    const mainModule = join(main, path)
+    const workerModule = join(worker, path)
+    assert.deepEqual(readdirSync(mainModule), [])
+    assert.deepEqual(readdirSync(workerModule), [])
+    if (scenario === 'changed pin') {
+      await assert.rejects(cleanup(), /pins differ from the original base/)
+      assert.equal(pendingFinish(directory), undefined)
+      assert.equal(git(cwd, 'rev-parse', milestone), tip)
+      return
+    }
+    if (noChange) {
+      rmSync(mainModule, { recursive: true })
+      symlinkSync(module, mainModule)
+      await assert.rejects(cleanup(), /Unreviewed submodule state/)
+      rmSync(mainModule)
+      mkdirSync(mainModule)
+      writeFileSync(join(mainModule, 'foreign'), 'not a submodule')
+      await assert.rejects(cleanup(), /Unreviewed submodule state/)
+      rmSync(join(mainModule, 'foreign'))
+      writeFileSync(join(mainModule, '.git'), 'gitdir: ' + join(module, '.git') + '\n')
+      await assert.rejects(cleanup(), /Unreviewed submodule state/)
+      rmSync(join(mainModule, '.git'))
+      assert.equal(await cleanup(), false)
+      confirmed = true
+    } else {
+      for (const checkout of [main, worker])
+        git(checkout, '-c', 'protocol.file.allow=always', 'submodule', 'update', '--init', '--', path)
+      git(workerModule, 'checkout', '--detach', later)
+      await assert.rejects(cleanup(), /Unreviewed submodule state/)
+      git(workerModule, 'checkout', '--detach', pin)
+      git(workerModule, 'update-index', '--assume-unchanged', 'code')
+      writeFileSync(join(workerModule, 'code'), 'dirty submodule')
+      await assert.rejects(cleanup(), /Unreviewed change: code/)
+      writeFileSync(join(workerModule, 'code'), 'original')
+      git(workerModule, 'update-index', '--no-assume-unchanged', 'code')
+      git(worker, 'update-index', '--assume-unchanged', 'code')
+      writeFileSync(join(worker, 'code'), 'dirty ordinary file')
+      await assert.rejects(cleanup(), /Unreviewed change: code/)
+      writeFileSync(join(worker, 'code'), 'original')
+      for (const sub of [mainModule, workerModule]) {
+        mkdirSync(join(sub, 'target'))
+        writeFileSync(join(sub, 'target', 'build-output'), 'preserve')
+      }
+      const extra = join(workerModule, 'unexpected')
+      writeFileSync(extra, 'unignored')
+      await assert.rejects(cleanup(), /Extra or ignored path: unexpected/)
+      rmSync(extra)
+    }
+    assert.equal(pendingFinish(directory), undefined)
+    assert.deepEqual(await cleanup(), { kept: [main, worker] })
+    assert.deepEqual(await cleanup(), { kept: [main, worker] })
+    assert.equal(git(cwd, 'rev-parse', mainBranch), tip)
+    assert.equal(git(cwd, 'rev-parse', branch), tip)
+    assert.equal(git(cwd, 'rev-parse', 'master'), base)
+    if (noChange) {
+      assert.deepEqual(readdirSync(mainModule), [])
+      assert.deepEqual(readdirSync(workerModule), [])
+    } else {
+      assert.equal(accepted(directory)?.packages[0].tip, tip)
+      for (const sub of [mainModule, workerModule]) {
+        assert.equal(git(sub, 'rev-parse', 'HEAD'), pin)
+        assert.equal(readFileSync(join(sub, 'code'), 'utf8'), 'original')
+        assert.equal(readFileSync(join(sub, 'target', 'build-output'), 'utf8'), 'preserve')
+      }
+    }
+  })
+}
