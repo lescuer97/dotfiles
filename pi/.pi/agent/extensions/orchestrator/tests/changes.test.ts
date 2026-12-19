@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { temporaryDirectory } from './test-fixture.ts'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { git } from '../plans/binding.ts'
+import { reviewPaths } from '../review/review.ts'
+import { deliveryRows } from '../ui/changes.ts'
+
+test('review enumerates more than 1 MiB of untracked paths without truncation and respects local ignores', t => {
+  const cwd = temporaryDirectory(t)
+  git(cwd, 'init', '-q')
+  const base = git(cwd, 'write-tree')
+  const tree = { cwd, base, gitDir: join(cwd, '.git'), packageId: 'WP1', branch: 'test' }
+  const dir = join('cache', ...Array(3).fill('x'.repeat(210)))
+  mkdirSync(join(cwd, dir), { recursive: true })
+  const paths = Array.from({ length: 1700 }, (_, i) => join(dir, `file ${i}`))
+  assert.ok(Buffer.byteLength(paths.join('\0')) > 1024 * 1024)
+  for (const name of paths) writeFileSync(join(cwd, name), '')
+  writeFileSync(join(cwd, 'source.ts'), '')
+  assert.deepEqual(reviewPaths(tree).all, [...paths, 'source.ts'].sort())
+  writeFileSync(join(cwd, '.git/info/exclude'), '/cache/\n')
+  assert.deepEqual(reviewPaths(tree).all, ['source.ts'])
+})
+
+test('final review includes new and deleted paths, protects secrets and uses literal pathspecs', t => {
+  const cwd = temporaryDirectory(t)
+  git(cwd, 'init', '-q')
+  const write = (name: string, data: string) => writeFileSync(join(cwd, name), data)
+  write('*.ts', 'before')
+  write('delete.ts', 'removed')
+  git(cwd, 'add', '--all')
+  const base = git(cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit-tree', git(cwd, 'write-tree'), '-m', 'base')
+  write('*.ts', 'after')
+  rmSync(join(cwd, 'delete.ts'))
+  write('new file', 'created')
+  write('.env.local', 'secret')
+  git(cwd, 'add', '--all')
+  const rows = deliveryRows(cwd, base, git(cwd, 'write-tree'))
+  const file = (name: string) => rows.find(row => row.label === name)!
+  assert.ok(file('*.ts').details.includes('+after'))
+  assert.ok(!file('*.ts').details.includes('-removed'))
+  assert.ok(file('delete.ts').details.includes('-removed'))
+  assert.ok(file('new file').details.includes('+created'))
+  assert.ok(!JSON.stringify(rows).includes('secret'))
+})
+
+test('delivery is pinned to committed history, has no editor actions and rejects options', () => {
+  const cwd = process.cwd()
+  const head = git(cwd, 'rev-parse', 'HEAD~1')
+  const tip = git(cwd, 'rev-parse', 'HEAD')
+  const rows = deliveryRows(cwd, head, tip)
+  assert.ok(rows[0].details.join('\n').includes(tip))
+  assert.ok(rows.every(row => !row.action))
+  assert.throws(() => deliveryRows(cwd, head, '--output=oops'))
+})

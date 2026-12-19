@@ -14,12 +14,12 @@
     "node": ">=22.19.0"
   },
   "scripts": {
-    "smoke:neovim": "node --test --test-timeout=60000 neovim-smoke.ts",
-    "smoke:commands": "node --test --test-timeout=15000 commands-smoke.test.ts",
-    "smoke:socket": "node --test --test-timeout=15000 socket-smoke.test.ts",
+    "smoke:neovim": "node --test --test-timeout=60000 tests/neovim-smoke.ts",
+    "smoke:commands": "node --test --test-timeout=15000 tests/commands-smoke.test.ts",
+    "smoke:socket": "node --test --test-timeout=15000 tests/socket-smoke.test.ts",
     "preview": "node preview.ts",
-    "typecheck": "tsc --noEmit --strict --skipLibCheck --module nodenext --target es2023 --allowImportingTsExtensions *.ts",
-    "test": "node --test --test-concurrency=1 --test-timeout=180000 *.test.ts"
+    "typecheck": "tsc --noEmit --strict --skipLibCheck --module nodenext --target es2023 --allowImportingTsExtensions *.ts bus/*.ts coordinator/*.ts execution/*.ts plans/*.ts review/*.ts tests/*.ts ui/*.ts workspace/*.ts",
+    "test": "node --test --test-concurrency=1 --test-timeout=180000 tests/*.test.ts"
   },
   "dependencies": {
     "@earendil-works/chord": "1.10.0",

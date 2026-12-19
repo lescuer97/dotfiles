@@ -1,5 +1,5 @@
 import { resolve } from 'node:path'
-import { git, reviewPlan } from './binding.ts'
+import { git, reviewPlan } from './plans/binding.ts'
 
 try {
   const path = process.argv[2]

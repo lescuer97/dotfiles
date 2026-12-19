@@ -1,5 +1,5 @@
 import type { Component, TUI } from '@earendil-works/pi-tui'
-import type { ParentBus } from './rpc.ts'
+import type { ParentBus } from './bus/rpc.ts'
 
 export type Context = {
   cwd: string

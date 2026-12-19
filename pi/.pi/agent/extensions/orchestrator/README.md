@@ -18,6 +18,14 @@ Click **Open plans** above the input or press **Alt+O** (Esc then O on macOS) or
 
 Stuck on a task or review? See [Troubleshooting](#troubleshooting) for common errors, diagnostic commands and recovery steps.
 
+## Code map
+
+- Start at `index.ts` for Pi commands and events, then `coordinator/run.ts` for per-run services and `bus/broker.ts` for their local bus.
+- Read `coordinator/turns.ts` for chat routing, `coordinator/chat.ts` for decisions and `coordinator/actions.ts` for action guards.
+- Find plan parsing, approval binding and saved state in `plans/plan.ts`, `plans/binding.ts` and `plans/durable.ts`.
+- Follow specialist reports from `execution/native.ts` to `execution/settlement.ts`, then recovery triage in `coordinator/run.ts` and decisions in `execution/recovery.ts` before `execution/dispatch.ts` selects the next work.
+- Start the UI at `ui/panel.ts`; use `review/` for acceptance and delivery checks, `workspace/` for checkout and environment management, and `tests/` for workflow examples.
+
 ## Starting a plan
 
 Use the sidebar for the full workflow. Each new run uses the current committed HEAD, one integration checkout and one checkout per eligible package. Run state uses version 2. Earlier coordinator databases cannot resume. Preserve any unfinished edits before starting a fresh run from a new scratch folder.
@@ -167,7 +175,7 @@ Editing a dotfiles worktree does not necessarily update the active extension. Co
 
 Run `npm run typecheck` and `npm test`. Tests use temporary repositories, Pi fixtures and local loopback port allocation. No provider credentials are required.
 
-From this directory, run `node --test gateway.test.ts rpc.test.ts chat.test.ts ../../../../../nvim/tests/orchestrator.test.mjs` to exercise failed connections, malformed requests, mismatched replies and worker receipts against temporary local fixtures.
+From this directory, run `node --test tests/gateway.test.ts tests/rpc.test.ts tests/chat.test.ts ../../../../../nvim/tests/orchestrator.test.mjs` to exercise failed connections, malformed requests, mismatched replies and worker receipts against temporary local fixtures.
 
 Run `npm run smoke:neovim` from this extension directory for the review flow. It needs tmux, Lazygit and Neovim. It uses a private tmux server, temporary checkouts, the repository's Neovim review module without other plugins, and a stub Pi responder.
 
