@@ -1,14 +1,49 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
+import { once } from 'node:events'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
+import { promisify } from 'node:util'
 import type { Component, TUI } from '@earendil-works/pi-tui'
 import { reviewPlan } from './binding.ts'
 import type { Context } from './host.ts'
 import { Pool } from './pool.ts'
 import type { Run } from './panel.ts'
 import { testCheckout } from './test-fixture.ts'
+
+const reviewModule = resolve('../../../../../nvim/.config/nvim/lua/custom/orchestrator.lua')
+
+test('Neovim on simulated Darwin uses an ordinary pipe for a pathname starting with @', async t => {
+  const { cwd } = testCheckout(t)
+  const server = createServer(socket => {
+    let frame = ''
+    socket.setEncoding('utf8').on('data', chunk => {
+      frame += chunk
+      if (frame.endsWith('\n')) socket.end(JSON.stringify({ ...JSON.parse(frame), online: true }) + '\n')
+    })
+  })
+  await once(server.listen(join(cwd, '@editor.sock')), 'listening')
+  t.after(() => new Promise<void>((done, reject) => server.close(error => error ? reject(error) : done())))
+  const lua = `vim.uv.os_uname = function() return { sysname = "Darwin" } end
+    vim.uv.pipe_connect2 = nil
+    local status, tried_ffi
+    local load = require
+    require = function(name)
+      if name == "ffi" then tried_ffi = true end
+      return load(name)
+    end
+    vim.notify = function(message) status = message end
+    dofile(vim.env.PI_SMOKE_MODULE).setup("test-id", "@editor.sock")
+    vim.cmd.OrchestratorStatus()
+    if not vim.wait(2000, function() return status == "Orchestrator online" end) or tried_ffi then vim.cmd.cquit() end`
+  const { stderr } = await promisify(execFile)('nvim',
+    ['--headless', '-u', 'NONE', '-i', 'NONE', '-n', '-c', 'lua ' + lua, '+qa!'], {
+      cwd, env: { ...process.env, NVIM_LOG_FILE: '/dev/null', PI_SMOKE_MODULE: reviewModule }, timeout: 5000,
+    })
+  assert.equal(stderr, '')
+})
 
 // Explicit smoke only. Load the repository's review module without the user's plugins.
 test('review five selections in three Neovim windows and submit one edited chat', async t => {
@@ -20,7 +55,7 @@ test('review five selections in three Neovim windows and submit one edited chat'
     XDG_CONFIG_HOME: join(temp, 'config'), XDG_DATA_HOME: join(temp, 'data'),
     XDG_CACHE_HOME: join(temp, 'cache'), XDG_STATE_HOME: join(temp, 'state'),
     NVIM_LOG_FILE: '/dev/null', PI_WORK_PACKAGE_ID: 'WP99', PATH: temp + ':' + process.env.PATH,
-    PI_SMOKE_MODULE: resolve('../../../../../nvim/.config/nvim/lua/custom/orchestrator.lua'),
+    PI_SMOKE_MODULE: reviewModule,
     VIMINIT: 'set noloadplugins noshowmode shadafile=NONE noswapfile | lua vim.g.mapleader = " "; ' +
       'dofile(vim.env.PI_SMOKE_MODULE).setup(vim.env.PI_ORCHESTRATOR_ID, vim.env.PI_ORCHESTRATOR_SOCKET, ' +
       'vim.env.PI_WORK_PACKAGE_ID)',

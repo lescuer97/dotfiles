@@ -20,6 +20,12 @@ async function probe(path: string) {
   }
 }
 
+async function assertUnavailable(path: string) {
+  const abstract = path.startsWith('\0')
+  if (!abstract) assert.equal(existsSync(path), false)
+  await assert.rejects(probe(path), { code: abstract ? 'ECONNREFUSED' : 'ENOENT' })
+}
+
 test('two attached plans accept independent local connections and clean up', async t => {
   const { temp, cwd } = testCheckout(t)
   const pool = new Pool()
@@ -29,7 +35,7 @@ test('two attached plans accept independent local connections and clean up', asy
     const source = { cwd, path: name + '.md' }
     writeFileSync(join(cwd, source.path), '# Plan ' + name + '\n## WP1 — Search\n- [ ] T1 — Find records\n  - Done when: A record appears\n')
     const run = await open(pi, ctx, source, join(temp, name), pool, reviewPlan(source).fingerprint, () => {})
-    t.diagnostic(name + ' ready ' + run.socketPath)
+    t.diagnostic(name + ' ready')
     return run
   }
   const listen = t.mock.method(Server.prototype, 'listen')
@@ -44,6 +50,7 @@ test('two attached plans accept independent local connections and clean up', asy
     assert.deepEqual(await a.broker.call('orchestrator.ping', { orchestratorId: a.orchestratorId }), { online: true })
     await assert.rejects(a.broker.call('orchestrator.ping', { orchestratorId: b.orchestratorId }))
     assert.notEqual(a.socketPath, b.socketPath)
+    assert.ok(!a.socketPath.includes(a.orchestratorId) && !b.socketPath.includes(b.orchestratorId))
     let subscribed = false
     pi.events.on = () => {
       if (subscribed) throw Error('subscription failed')
@@ -56,20 +63,19 @@ test('two attached plans accept independent local connections and clean up', asy
     stopped.mock.restore()
     assert.equal(subscribed, false)
     const failedPath = String(listen.mock.calls.at(-1)!.arguments[0])
-    assert.equal(existsSync(failedPath), false)
+    await assertUnavailable(failedPath)
     await probe(a.socketPath)
     await probe(b.socketPath)
     t.diagnostic('A and B connected')
     await Promise.all([a.close(), a.close()])
     assert.equal(a.broker.started, false)
     assert.deepEqual(await b.broker.call('orchestrator.ping', { orchestratorId: b.orchestratorId }), { online: true })
-    assert.equal(existsSync(a.socketPath), false)
-    await assert.rejects(probe(a.socketPath), { code: 'ENOENT' })
+    await assertUnavailable(a.socketPath)
     await probe(b.socketPath)
     t.diagnostic('A closed, B reconnected')
   } finally {
     await Promise.all([a.close(), b?.close()])
   }
-  assert.equal(existsSync(b.socketPath), false)
+  await assertUnavailable(b.socketPath)
   t.diagnostic('B closed, both endpoints removed')
 })

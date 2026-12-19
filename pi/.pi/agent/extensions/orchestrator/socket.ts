@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtempSync, rmdirSync } from 'node:fs'
 import { createServer, type Socket } from 'node:net'
@@ -15,13 +16,15 @@ export async function listenSocket(
     handler(socket)
   })
 
-  // Keep the address below macOS's Unix socket path limit even with a long TMPDIR.
-  const directory = mkdtempSync('/tmp/pi-orch-')
-  const path = join(directory, 'bus.sock')
+  // Linux publishes abstract names in /proc/net/unix; don't put the broker ID there.
+  // Elsewhere keep the pathname short even with a long TMPDIR.
+  const directory = process.platform === 'linux' ? undefined : mkdtempSync('/tmp/pi-orch-')
+  const path = directory ? join(directory, 'bus.sock') : '\0pi-orch-' + randomUUID()
+  if (!directory) server.maxConnections = 32
   try {
     await once(server.listen(path), 'listening')
   } catch (error) {
-    rmdirSync(directory)
+    if (directory) rmdirSync(directory)
     throw error
   }
 
@@ -34,7 +37,7 @@ export async function listenSocket(
     server.close()
     for (const socket of clients) socket.destroy()
     await closed
-    rmdirSync(directory)
+    if (directory) rmdirSync(directory)
   }
   return { path, close: () => closing ??= shutdown() }
 }

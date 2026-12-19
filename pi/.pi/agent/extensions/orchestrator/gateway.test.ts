@@ -50,16 +50,25 @@ test('gateway enforces byte limit including newline and rejects invalid or priva
   assert.deepEqual(calls, [{ action: 'orchestrator.ping', params: { orchestratorId: 'A' } }])
 })
 
-test('gateway closes incomplete requests on deadline or listener shutdown without dispatch', async t => {
+test('gateway closes incomplete requests on deadline or listener shutdown without dispatch', { timeout: 2000 }, async t => {
   for (const shutdown of [false, true]) {
     const { listener, calls } = await fixture(t, shutdown ? 5000 : 50)
     const client = connect(listener.path)
-    const closed = once(client, 'close')
+    const errors: NodeJS.ErrnoException[] = []
+    client.on('error', error => errors.push(error))
+    const closed = new Promise<boolean>(resolve => client.once('close', resolve))
+    t.after(() => client.destroy())
     client.resume()
     await once(client, 'connect')
     client.write(ping)
-    if (shutdown) await listener.close()
-    await closed
+    const forced = shutdown ? listener.close() : undefined
+    const hadError = await closed
+    await forced
+    if (shutdown && hadError) assert.deepEqual(errors.map(error => error.code), ['ECONNRESET'])
+    else {
+      assert.equal(hadError, false)
+      assert.deepEqual(errors, [])
+    }
     assert.deepEqual(calls, [])
   }
 })

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
@@ -11,16 +12,18 @@ import { promisify } from 'node:util'
 const config = fileURLToPath(new URL('../.config', import.meta.url))
 const fixture = fileURLToPath(new URL('orchestrator.lua', import.meta.url))
 
-async function run(t, scenario, replies = []) {
+async function run(t, scenario, replies = [], foreignPeer = false) {
   const temp = realpathSync(mkdtempSync('/tmp/pi-vim-'))
   const cwd = join(temp, 'checkout')
   mkdirSync(join(cwd, 'dir'), { recursive: true })
   writeFileSync(join(cwd, 'dir/a b.txt'), 'aé猫z\nsecond\n')
   writeFileSync(join(temp, 'outside.txt'), 'secret')
-  const path = join(temp, 'bus.sock')
+  const path = foreignPeer ? '\0pi-vim-' + randomUUID() : join(temp, 'bus.sock')
   if (scenario === 'stale') writeFileSync(path, 'not a socket')
   const requests = []
+  const closedBytes = []
   const server = createServer(socket => {
+    if (foreignPeer) socket.once('close', () => closedBytes.push(socket.bytesRead))
     let frame = ''
     socket.setEncoding('utf8').on('data', chunk => {
       frame += chunk
@@ -47,7 +50,7 @@ async function run(t, scenario, replies = []) {
   const env = {
     ...process.env, XDG_CONFIG_HOME: config, XDG_STATE_HOME: join(temp, 'state'),
     XDG_CACHE_HOME: join(temp, 'cache'), NVIM_LOG_FILE: '/dev/null',
-    PI_ORCHESTRATOR_ID: 'A', PI_ORCHESTRATOR_SOCKET: path,
+    PI_ORCHESTRATOR_ID: 'A', PI_ORCHESTRATOR_SOCKET: foreignPeer ? '@' + path.slice(1) : path,
     TEST_SCENARIO: scenario, TEST_SCRIPT: fixture,
   }
   delete env.PI_WORK_PACKAGE_ID
@@ -57,7 +60,14 @@ async function run(t, scenario, replies = []) {
     delete env.PI_ORCHESTRATOR_SOCKET
   }
   const lua = 'lua local ok,err=pcall(dofile,vim.env.TEST_SCRIPT); if not ok then print(err); vim.cmd("cquit") end'
-  await promisify(execFile)('nvim', ['--headless', '-i', 'NONE', '-n', '-c', lua, '+qa!'], { cwd, env, timeout: 15000 })
+  // Keep the kernel peer lookup real and simulate a different editor effective UID.
+  const mismatch = `lua local ffi = require("ffi")
+    package.loaded.ffi = setmetatable({ C = setmetatable({
+      geteuid = function() return (ffi.C.geteuid() + 1) % 4294967296 end,
+    }, { __index = function(_, key) return ffi.C[key] end }) }, { __index = ffi })`
+  const setup = foreignPeer ? ['--cmd', mismatch] : []
+  await promisify(execFile)('nvim', ['--headless', '-i', 'NONE', '-n', ...setup, '-c', lua, '+qa!'], { cwd, env, timeout: 15000 })
+  if (foreignPeer) await t.waitFor(() => assert.deepEqual(closedBytes, [0]))
   assert.equal(new Set(requests.map(r => r.requestId)).size, requests.length)
   return requests.map(({ requestId, ...request }) => {
     assert.match(requestId, /^[a-zA-Z0-9_-]{1,128}$/)
@@ -96,6 +106,11 @@ test('cancel, unnamed, outside and block selections send nothing', async t => {
 test('missing socket keeps an editable note', async t => {
   assert.deepEqual(await run(t, 'offline'), [])
 })
+
+test('a different abstract peer UID receives no ping or selection and the note stays editable',
+  { skip: process.platform !== 'linux' }, async t => {
+    assert.deepEqual(await run(t, 'offline', [online], true), [])
+  })
 
 for (const [label, response] of Object.entries({
   legacy: '{"online":true}\n', stale: { ...online, requestId: 'old' },

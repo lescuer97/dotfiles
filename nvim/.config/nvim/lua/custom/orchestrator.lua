@@ -22,12 +22,41 @@ end
 
 local unavailable = "Comment not sent. Check :OrchestratorStatus or reopen Neovim from Pi."
 
+local function linux_peer_check()
+	-- These Linux ABIs use the asm-generic SOL_SOCKET and SO_PEERCRED values.
+	local arch = jit and jit.arch
+	if arch ~= "x64" and arch ~= "x86" and arch ~= "arm64" and arch ~= "arm" then
+		return
+	end
+	local SOL_SOCKET, SO_PEERCRED = 1, 17
+	local ffi = require("ffi")
+	ffi.cdef([[
+		int getsockopt(int sockfd, int level, int optname, void *optval, unsigned int *optlen);
+		unsigned int geteuid(void);
+	]])
+	local getsockopt, geteuid = ffi.C.getsockopt, ffi.C.geteuid
+	local cred_type = ffi.typeof("struct { int pid; unsigned int uid; unsigned int gid; }[1]")
+	local size = ffi.sizeof(cred_type)
+	return function(pipe)
+		local fd = uv.fileno(pipe)
+		if not fd then
+			return false
+		end
+		local cred, len = cred_type(), ffi.new("unsigned int[1]", size)
+		return getsockopt(fd, SOL_SOCKET, SO_PEERCRED, cred, len) == 0 and len[0] == size and cred[0].uid == geteuid()
+	end
+end
+
 -- One request per pipe. Never retry a comment after a lost acknowledgement.
-local function request(path, message, done)
+local function request(path, peer_check, message, done)
 	message.requestId = ("%d-%d"):format(uv.os_getpid(), uv.hrtime())
 	local ok, frame = pcall(vim.json.encode, message)
 	if not ok or #frame >= 65536 then
 		return done(nil, "Invalid or oversized request (64 KiB maximum)")
+	end
+	local abstract = path:byte(1) == 0
+	if abstract and (not peer_check or not uv.pipe_connect2) then
+		return done(nil, unavailable)
 	end
 
 	local pipe, timer = uv.new_pipe(false), uv.new_timer()
@@ -42,9 +71,16 @@ local function request(path, message, done)
 		notify(result, err)
 	end
 	timer:start(5000, 0, finish)
-	local connecting = pipe:connect(path, function(err)
+	local function connected(err)
 		if err or pipe:is_closing() then
 			return finish(nil, unavailable)
+		end
+		-- Authenticate the peer on the exact connection before disclosing even the ID.
+		if abstract then
+			local checked, same_uid = pcall(peer_check, pipe)
+			if not checked or not same_uid then
+				return finish(nil, unavailable)
+			end
 		end
 		pipe:read_start(function(read_err, chunk)
 			if read_err or not chunk or #reply + #chunk > 65536 then
@@ -62,14 +98,20 @@ local function request(path, message, done)
 				finish()
 			end
 		end)
-	end)
+	end
+	local connecting
+	if abstract then
+		connecting = uv.pipe_connect2(pipe, path, { no_truncate = true }, connected)
+	else
+		connecting = pipe:connect(path, connected)
+	end
 	if not connecting then
 		finish(nil, unavailable)
 	end
 end
 
-local function ping(path, id, done)
-	request(path, { action = "orchestrator.ping", orchestratorId = id }, done)
+local function ping(send, id, done)
+	send({ action = "orchestrator.ping", orchestratorId = id }, done)
 end
 
 local function capture(root, opts)
@@ -105,7 +147,7 @@ local function capture(root, opts)
 	}
 end
 
-local function compose(path, message)
+local function compose(send_request, message)
 	local range = message.selection
 	local buf = api.nvim_create_buf(false, true)
 	vim.bo[buf].bufhidden = "wipe"
@@ -157,14 +199,14 @@ local function compose(path, message)
 			end
 		end
 		-- Verify the destination before sending any selected text.
-		ping(path, message.orchestratorId, function(reply)
+		ping(send_request, message.orchestratorId, function(reply)
 			if not api.nvim_win_is_valid(win) or api.nvim_win_get_buf(win) ~= buf then
 				return
 			end
 			if not reply or not reply.online then
 				return received(nil, unavailable)
 			end
-			request(path, message, received)
+			send_request(message, received)
 		end)
 	end
 	vim.keymap.set({ "n", "i" }, "<CR>", send, { buffer = buf })
@@ -177,9 +219,18 @@ local function compose(path, message)
 end
 
 function M.setup(id, path, package_id)
+	local peer_check
+	if path:sub(1, 1) == "@" and uv.os_uname().sysname == "Linux" then
+		path = "\0" .. path:sub(2)
+		local ok, check = pcall(linux_peer_check)
+		peer_check = ok and check or nil
+	end
+	local function send(message, done)
+		request(path, peer_check, message, done)
+	end
 	local root = uv.cwd() .. "/"
 	api.nvim_create_user_command("OrchestratorStatus", function()
-		ping(path, id, function(reply)
+		ping(send, id, function(reply)
 			vim.notify(reply and reply.online == true and "Orchestrator online" or "Orchestrator offline")
 		end)
 	end, {})
@@ -191,7 +242,7 @@ function M.setup(id, path, package_id)
 		message.action = "orchestrator.comment"
 		message.orchestratorId = id
 		message.packageId = package_id
-		compose(path, message)
+		compose(send, message)
 	end, { range = true })
 	vim.keymap.set(
 		"x",

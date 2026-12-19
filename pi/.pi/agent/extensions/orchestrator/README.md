@@ -56,13 +56,13 @@ Open the same checkout again to focus its existing Neovim pane if both review pa
 2. Select characters or whole lines and press **Space o c** or run `:OrchestratorComment` on the selection. Type a comment. Enter appends it to the draft and Escape cancels. If acknowledgement is lost, check the draft before retrying.
 3. Return to **Chat with orchestrator** or a package's **Request changes** in the owning Pi dashboard. Both use the same draft and history. General and package comments appear together with the file, range and selected text. Edit the draft and press Enter to submit once. Escape keeps the draft until the run closes.
 
-Before sending selected text, Neovim checks that the socket answers a ping for this orchestrator. Each reply must match the request ID, orchestrator ID and action. This catches stale windows and mismatched replies. It does not authenticate a process that can impersonate the socket.
+Before sending selected text, Neovim checks that the socket answers a ping for this orchestrator. Each reply must match the request ID, orchestrator ID and action. On Linux, before sending either the ping or the comment over an abstract socket, Neovim checks that the connected peer's kernel-reported UID matches its own effective UID. This blocks another user from receiving the ID or selection if they bind a stale address. It does not distinguish processes running as your user. If abstract connections or peer credentials are unsupported by the editor, it reports offline and does not send anything.
 
 - **Comment not sent** means the connection check failed. The note stays editable. Check `:OrchestratorStatus`. After upgrading Pi, run `/reload` in the coordinator and reopen Neovim from the dashboard.
 - **Comment rejected** means Pi declined the request. Check that the selected file still belongs to the package.
 - **No acknowledgement** means the note may already be in the draft. Check the draft before sending it again. Neovim never resends automatically.
 
-The launcher passes `PI_ORCHESTRATOR_ID` and `PI_ORCHESTRATOR_SOCKET` to the editor process and sets `PI_WORK_PACKAGE_ID` for package windows only. Reopen Neovim from the dashboard after a coordinator restart.
+The launcher passes `PI_ORCHESTRATOR_ID` and `PI_ORCHESTRATOR_SOCKET` to the editor process and sets `PI_WORK_PACKAGE_ID` for package windows only. Linux uses an independently randomized abstract socket (`@name` in the environment). The name is visible in `/proc/net/unix`, contains no broker ID, and is released by the kernel even if Pi is killed. Other users in the same network namespace can connect; Pi limits the listener to 32 simultaneous connections, and the broker requires the matching orchestrator ID to accept a request. Other systems retain a short pathname in a private temporary directory. Reopen Neovim from the dashboard after a coordinator restart.
 
 ### Requesting changes before integration
 

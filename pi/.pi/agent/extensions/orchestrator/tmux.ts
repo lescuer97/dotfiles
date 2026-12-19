@@ -30,7 +30,8 @@ export async function openNeovim(cwd: string, run: { orchestratorId: string; soc
   // Resolve Git from the selected checkout, even when tmux inherited another repository.
   const env = ['/usr/bin/env', '-u', 'GIT_DIR', '-u', 'GIT_WORK_TREE', '-u', 'GIT_COMMON_DIR',
     '-u', 'GIT_INDEX_FILE', '-u', 'PI_WORK_PACKAGE_ID']
-  const editor = [...env, 'PI_ORCHESTRATOR_ID=' + run.orchestratorId, 'PI_ORCHESTRATOR_SOCKET=' + run.socketPath,
+  const address = run.socketPath.startsWith('\0') ? '@' + run.socketPath.slice(1) : run.socketPath
+  const editor = [...env, 'PI_ORCHESTRATOR_ID=' + run.orchestratorId, 'PI_ORCHESTRATOR_SOCKET=' + address,
     ...(packageId === undefined ? [] : ['PI_WORK_PACKAGE_ID=' + packageId]), nvim, '-R']
   const status = [...env, '-u', 'PI_ORCHESTRATOR_ID', '-u', 'PI_ORCHESTRATOR_SOCKET', lazygit]
   const signature = createHash('sha256').update(JSON.stringify([cwd, editor, status])).digest('hex')
