@@ -3,13 +3,12 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Source, Workspace } from './binding.ts'
-import { trialBus } from './trial-bus.ts'
-import { executionController } from './scheduler.ts'
+import { trialBus, trialController } from './trial-bus.ts'
 
 export async function exerciseReview(directory: string, source: Source, tree: Workspace) {
   const { bus, calls } = trialBus()
   const launchFor = (id: string) => calls.find(call => call.runId === id)!
-  const c = executionController(bus, directory, source)
+  const c = trialController(bus, directory, source)
   const path = join(tree.cwd, 'preferences.txt')
   const git = (...args: string[]) => execFileSync('git', args, { cwd: tree.cwd, encoding: 'utf8' })
   const review = () => c.review('WP3', ['preferences.txt'], true)

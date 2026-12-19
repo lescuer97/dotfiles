@@ -5,12 +5,11 @@ import { test, type TestContext } from 'node:test'
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { boundTestPlan } from './test-fixture.ts'
-import { nativeReport, trialBus } from './trial-bus.ts'
+import { nativeReport, trialBus, trialController } from './trial-bus.ts'
 import { actionFixture } from './actions-fixture.ts'
 import { history } from './chat.ts'
 import { attention } from './attention.ts'
 import { SetupRequired } from './environment.ts'
-import { executionController } from './scheduler.ts'
 
 async function checkExport(t: TestContext, limit?: number) {
   const fixture = await actionFixture(t, limit)
@@ -26,7 +25,7 @@ test('retry preserves edits, archives failed checks, and requires resume and ind
   const { directory, source, plan } = await boundTestPlan(t,
     '## WP1 — Save\n- [ ] T1 — Save filters\n  - Done when: Filters persist\n', { detached: true, stateDirectory: 'state' })
   const { bus, calls } = trialBus()
-  const controller = executionController(bus, directory, source)
+  const controller = trialController(bus, directory, source)
   const tree = await controller.provision('WP1', plan.head)
   const [first] = await controller.start()
   await assert.rejects(controller.retry('T1', true), /blocked task/)
@@ -36,9 +35,11 @@ test('retry preserves edits, archives failed checks, and requires resume and ind
   await controller.completed(failure)
   await controller.retry('T1', true)
   let checks = 0
-  const reopened = executionController(bus, directory, source, undefined, undefined, undefined, async cwd => {
-    assert.equal(cwd, tree.cwd)
-    if (++checks === 1) throw Error('setup failed')
+  const reopened = trialController(bus, directory, source, {
+    async prepareEnvironment(cwd) {
+      assert.equal(cwd, tree.cwd)
+      if (++checks === 1) throw Error('setup failed')
+    },
   })
   const pending = await reopened.inspect()
   assert.equal(pending.paused, true)
@@ -69,13 +70,13 @@ test('resume replays a proven early report through worker settlement exactly onc
   const { cwd, directory, source, plan } = await boundTestPlan(t,
     '## WP1 — Search\n- [ ] T1 — Save filters\n  - Done when: Filters persist\n', { detached: true, stateDirectory: 'state' })
   const trial = trialBus()
-  const controller = executionController(trial.bus, directory, source)
+  const controller = trialController(trial.bus, directory, source)
   await controller.provision('WP1', plan.head)
   const [runId] = await controller.start()
   const { toolCallId } = trial.calls[0]
   assert.equal(await controller.native(runId,
     nativeReport({ runId, toolCallId, agent: 'worker' }, { implemented: true, summary: 'ready' })), false)
-  const reopened = executionController(trial.bus, directory, source)
+  const reopened = trialController(trial.bus, directory, source)
   const { broker } = createBroker('recovery', async () => cwd)
   t.after(() => broker.stop())
   const register = services(broker, () => true)
@@ -282,4 +283,23 @@ test('setup approval gates recovery without pausing another package', async t =>
   assert.match(history(directory).join('\n'), /WP2 · T4 · debug · deferred.*Review workspace setup/)
   assert.ok(attention(directory, 'Plan', run.plan, state).some(r => r.action?.startsWith('setup WP2') &&
     r.details.includes('T4 · debug')))
+})
+
+test('failed recovery preparation still offers the granted slot to another package', async t => {
+  const { run, trial, finish, debug } = await checkExport(t, 1)
+  writeFileSync(join(debug.cwd, 'package.json'), '{}')
+  writeFileSync(join(debug.cwd, 'package-lock.json'), fixtureLock)
+  const call = run.broker.call.bind(run.broker)
+  const mock = t.mock.method(run.broker, 'call', ((action: string, params?: object) =>
+    action === 'workspace.install' ? Promise.reject(Error('setup failed')) : call(action, params)) as typeof call)
+  await finish(debug, missingFixture)
+  mock.mock.restore()
+  const state = await run.execution.inspect()
+  const failed = state.attempts.find(a => a.packageId === 'WP2' && a.recoveryOf?.mode === 'setup')
+  assert.equal(failed?.state, 'blocked')
+  assert.equal(failed.recovery?.status, 'failed')
+  assert.equal(failed.runId, undefined)
+  assert.equal(state.paused, false)
+  assert.equal(trial.calls.length, 3)
+  assert.match(trial.calls.at(-1)!.task, /Preferences persist/)
 })

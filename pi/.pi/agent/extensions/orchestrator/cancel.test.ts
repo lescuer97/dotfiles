@@ -8,9 +8,8 @@ import { commandContext } from './broker.ts'
 import { ensureIntegration } from './integration.ts'
 import { projectAt, projectFrom } from './project.ts'
 import { retire } from './retire.ts'
-import { executionController } from './scheduler.ts'
 import { testCheckout } from './test-fixture.ts'
-import { trialBus } from './trial-bus.ts'
+import { trialBus, trialController } from './trial-bus.ts'
 import { stopAgents } from './cancel.ts'
 import { object, type ParentBus } from './rpc.ts'
 
@@ -74,7 +73,7 @@ test('unattached retirement requires the live lease, confirmed revision and exac
   await bindPlan(key, source, plan.fingerprint)
   ensureIntegration(key, source)
   const trial = trialBus()
-  const controller = executionController(trial.bus, key, source)
+  const controller = trialController(trial.bus, key, source)
   const tree = await controller.provision('WP1', plan.head)
   await controller.start()
   const dirty = join(tree.cwd, 'unfinished')

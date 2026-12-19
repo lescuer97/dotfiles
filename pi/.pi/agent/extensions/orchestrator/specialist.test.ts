@@ -4,8 +4,7 @@ import { testCheckout } from './test-fixture.ts'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { bindPlan, reviewPlan } from './binding.ts'
-import { executionController } from './scheduler.ts'
-import { trialBus } from './trial-bus.ts'
+import { trialBus, trialController } from './trial-bus.ts'
 import { specialistRequest } from './specialist.ts'
 
 const text = '# Example\n## WP1 — Search\n- [ ] T1 — Save a search\n  - Done when: Saved filters persist'
@@ -21,9 +20,9 @@ test('stale preview, changed scope and identical plan in a different checkout fa
   await assert.rejects(bindPlan(dir, other, fingerprint), /reconcile/)
   await bindPlan(dir, source, fingerprint)
   const trial = trialBus()
-  await assert.rejects(executionController(trial.bus, dir, other).start(), /Plan or checkout changed/)
+  await assert.rejects(trialController(trial.bus, dir, other).start(), /Plan or checkout changed/)
   writeFileSync(source.path, text + ' after restart')
-  await assert.rejects(executionController(trial.bus, dir, source).start(), /Plan or checkout changed/)
+  await assert.rejects(trialController(trial.bus, dir, source).start(), /Plan or checkout changed/)
   await assert.rejects(bindPlan(dir, source, reviewPlan(source).fingerprint), /reconcile/)
   assert.deepEqual(trial.calls, [])
 })

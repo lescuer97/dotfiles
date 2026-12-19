@@ -2,13 +2,13 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createBroker, services } from './broker.ts'
 import { monitor, repeated } from './health.ts'
-import { choices } from './scheduler.ts'
+import { choices } from './dispatch.ts'
 import { type Attempt, type Run, type reviewPlan } from './binding.ts'
 import { CapacityFull } from './rpc.ts'
 import { Pool } from './pool.ts'
 import { attention } from './attention.ts'
 import { boundTestPlan } from './test-fixture.ts'
-import { trialBus } from './trial-bus.ts'
+import { trialBus, trialController } from './trial-bus.ts'
 
 test('only consecutive matching failures on the owning bus count and recovery clears the finding', async t => {
   const { broker } = createBroker('test', async () => '')
@@ -141,7 +141,6 @@ test('missing activity is visible and a late reply cannot refresh a closed run',
 })
 
 test('a lost dispatch surfaces once and identical worker failures stop before a third automatic fix', async t => {
-  const { executionController } = await import('./scheduler.ts')
   const { cwd, directory, source, plan } = await boundTestPlan(t)
   const pool = new Pool(1)
   const trial = trialBus()
@@ -150,7 +149,8 @@ test('a lost dispatch surfaces once and identical worker failures stop before a 
   let time = 0
   const tracker = monitor(broker, () => {}, () => time)
   let drop = true
-  const controller = executionController(trial.bus, directory, source, pool, undefined, undefined, undefined, {
+  const controller = trialController(trial.bus, directory, source, {
+    pool,
     dispatch: async (): Promise<string | undefined> => drop ? undefined : scheduler.dispatch(),
   })
   const scheduler = register('scheduler', { dispatch: controller.grant })

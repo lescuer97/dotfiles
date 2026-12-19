@@ -4,9 +4,8 @@ import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { boundTestPlan, testCheckout } from './test-fixture.ts'
 import { bindPlan, git, reviewPlan } from './binding.ts'
-import { nativeReport, trialBus } from './trial-bus.ts'
+import { nativeReport, trialBus, trialController } from './trial-bus.ts'
 import { ensureIntegration } from './integration.ts'
-import { executionController } from './scheduler.ts'
 
 test('corrections stop after three attempts and require human input before resuming', {timeout: 90000}, async t => {
   const { temp: root, cwd } = testCheckout(t)
@@ -23,7 +22,7 @@ test('corrections stop after three attempts and require human input before resum
   ensureIntegration(directory, source)
   const trial = trialBus()
   const { bus, calls } = trial
-  const controller = executionController(bus, directory, source)
+  const controller = trialController(bus, directory, source)
   const tree = await controller.provision('WP1', plan.head)
   let [worker] = await controller.start()
   const success = { terminal:'observed' as const, success:true, summary:'done' }
@@ -63,7 +62,8 @@ test('corrections stop after three attempts and require human input before resum
   trial.full = true
   assert.deepEqual(await controller.resume(), [])
   trial.full = false
-  const [retried] = await controller.start()
+  await controller.pause()
+  const [retried] = await controller.resume()
   assert.match(calls.at(-1)!.task,/Stage: spec;/)
   const [correction] = await finish(retried)
   assert.ok(correction)
@@ -107,7 +107,7 @@ test('a same-package conflict gets independent diagnosis, a scoped repair and fr
   const trial = trialBus()
   trial.observed = true
   const { bus, calls } = trial
-  let c = executionController(bus, dir, source)
+  let c = trialController(bus, dir, source)
   const tree = await c.provision('WP1', plan.head)
   const respond = async (agent: string, body: object) => {
     const job = calls.at(-1)!
@@ -134,7 +134,7 @@ test('a same-package conflict gets independent diagnosis, a scoped repair and fr
   assert.match(calls.at(-1)!.task, /T1 key omits lookup ID/)
   await c.pause()
   await respond('debug', {check:'Reopen saved filters', passed:false, category:'changes-requested', evidence:'Shared key requires owner and ID'})
-  c = executionController(bus, dir, source)
+  c = trialController(bus, dir, source)
   await c.resume()
   const fix = calls.at(-1)!.task
   assert.match(fix, /Keep saved filters private/)

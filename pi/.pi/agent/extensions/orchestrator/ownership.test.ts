@@ -1,7 +1,6 @@
 import { test } from 'node:test'
 import { git } from './binding.ts'
-import { executionController } from './scheduler.ts'
-import { trialBus } from './trial-bus.ts'
+import { trialBus, trialController } from './trial-bus.ts'
 import assert from 'node:assert/strict'
 import { existsSync, linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { boundTestPlan, overrideEnv, testCheckout } from './test-fixture.ts'
@@ -89,7 +88,7 @@ for (const interrupt of [false, true]) test('record repair before verification, 
     { detached: true, path: 'example/README.md', stateDirectory: 'state' })
   overrideEnv(t, { PI_CODING_AGENT_DIR: temp })
   const trial = trialBus()
-  const controller = executionController(trial.bus, directory, source)
+  const controller = trialController(trial.bus, directory, source)
   const tree = await controller.provision('WP1', plan.head)
   const [runId] = await controller.start()
   const parentSessionId = randomUUID()
@@ -119,7 +118,7 @@ for (const interrupt of [false, true]) test('record repair before verification, 
   assert.ok(fix)
   const applied = await controller.repair('WP1', fix.description, fix.evidence)
   if (interrupt) {
-    const reopened = executionController(trial.bus, directory, source)
+    const reopened = trialController(trial.bus, directory, source)
     assert.deepEqual(await reopened.resume(), [])
     const receipt = (await reopened.inspect()).attempts.at(-1)?.repair
     assert.equal(receipt?.status, 'applied')

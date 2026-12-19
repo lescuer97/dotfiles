@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { boundTestPlan, overrideEnv, temporaryDirectory, testCheckout } from './test-fixture.ts'
 import { git } from './binding.ts'
 import { configure, setup, setupPreview, slotLimit } from './environment.ts'
-import { trialBus } from './trial-bus.ts'
+import { trialBus, trialController } from './trial-bus.ts'
 import { attention } from './attention.ts'
 
 test('trusted environment provisioning, isolation, recovery and invalidation', async t => {
@@ -112,14 +112,14 @@ test('environment editor validates and saves on submit', async t => {
 })
 
 test('background setup releases the reservation and waits for a current operator decision', async t => {
-  const { executionController } = await import('./scheduler.ts')
   const { temp, cwd, directory, source, plan } = await boundTestPlan(t,
     '# Example\n## WP1 — Check\n- [ ] T1 — Check\n  - Done when: Checked\n', { detached: true, stateDirectory: 'state' })
   overrideEnv(t, { PI_CODING_AGENT_DIR: join(temp, 'pi') })
   const trial = trialBus()
   const noPrompt = async () => assert.fail('Unexpected prompt')
-  const connect = () => executionController(trial.bus, directory, source, undefined, undefined, undefined,
-    dir => setup(cwd, dir, 'worker', noPrompt, false, 'background'))
+  const connect = () => trialController(trial.bus, directory, source, {
+    prepareEnvironment: dir => setup(cwd, dir, 'worker', noPrompt, false, 'background'),
+  })
   const controller = connect()
   const tree = await controller.provision('WP1', plan.head)
   const [worker] = await controller.start()

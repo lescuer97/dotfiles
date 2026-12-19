@@ -147,7 +147,8 @@ test('a released slot dispatches through the receiving plan and rechecks its tru
   const receipts: string[] = []
   const failures: string[] = []
   broker.localBus.on('command.receipt', r => receipts.push(r.action + ' ' + r.outcome))
-  const controller = executionController(trial.bus, directory, source, pool, undefined, undefined, undefined, {
+  const controller = executionController(trial.bus, directory, source, {
+    pool,
     dispatch: (): Promise<string | undefined> => scheduler.dispatch(),
     failed: error => failures.push(String(error)),
   })

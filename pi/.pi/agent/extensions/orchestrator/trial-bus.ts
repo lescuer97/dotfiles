@@ -1,6 +1,27 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import type { ParentBus } from './rpc.ts'
+import type { Source } from './binding.ts'
+import type { DispatchOptions } from './dispatch.ts'
+import { Pool } from './pool.ts'
+import { executionController } from './scheduler.ts'
+import { settle, type Completion } from './settlement.ts'
+
+// Manual review trials inject verdicts; live tests use native reports and exit proofs.
+export function trialController(bus: ParentBus, directory: string, source: Source,
+  { pool = new Pool(2), ...options }: DispatchOptions & { pool?: Pool } = {}) {
+  const controller = executionController(bus, directory, source, {
+    ...options, pool,
+    recover: options.recover ?? ((id): Promise<void> => controller.correctAutomatic(id)),
+  })
+  return {
+    ...controller,
+    async completed(result: Completion) {
+      const changed = await pool.enqueue(() => settle(directory, result))
+      return changed ? controller.wake() : []
+    },
+  }
+}
 
 type Launch = { agent: string; cwd: string; task: string }
 type Job = Launch & { runId: string; toolCallId: string }

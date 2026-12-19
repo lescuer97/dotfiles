@@ -9,14 +9,14 @@ import { finishResolution } from './dependencies.ts'
 import { session } from './execution-state.ts'
 import { provisionWorkspace } from './worktrees.ts'
 import { exerciseScheduler } from './scheduler-trial.ts'
-import { executionController, inspectExecution } from './scheduler.ts'
+import { inspectExecution } from './scheduler.ts'
 import { accepted, publishingRows, verifyMerges } from './pull-requests.ts'
 import { finishLocal } from './cleanup.ts'
 import { mergeGate } from './merge-gate.ts'
 import { Pool } from './pool.ts'
 import type { Context } from './host.ts'
 import { actionFixture } from './actions-fixture.ts'
-import { nativeReport, trialBus } from './trial-bus.ts'
+import { nativeReport, trialBus, trialController } from './trial-bus.ts'
 import { exerciseReview } from './review-trial.ts'
 
 async function fixture(t: TestContext, independent = false, markdown?: string) {
@@ -68,7 +68,7 @@ Never publish.`)
   git(cwd, 'config', 'user.name', 'Fixture')
   git(cwd, 'config', 'user.email', 'test@example.invalid')
   const trial = trialBus()
-  const c = executionController(trial.bus, directory, source)
+  const c = trialController(trial.bus, directory, source)
   const event = { terminal: 'observed' as const, success: true, summary: 'fixture' }
   async function implement(worker: string, file: string, check: string) {
     const launch = trial.calls.find(call => call.runId === worker)!
@@ -144,7 +144,8 @@ Never publish.`)
     ? { kind: 'verified', tip: first, merged: new Set(['WP1']) }
     : { kind: 'waiting', tip: base, merged: new Set() },
     async () => { launched = await queued.wake() }, result => { if (result.state !== 'refreshed') failed.push(result.reason) })
-  const queued = executionController(trial.bus, directory, source, pool, undefined, undefined, undefined, {
+  const queued = trialController(trial.bus, directory, source, {
+    pool,
     invalidate: gate.clear,
     eligible: (tree, state) => gate.eligible(tree, state.milestones, ['WP1'], original),
   })
@@ -206,7 +207,7 @@ test('packages isolate edits; reopening retains the same branch and dirty files'
   git(b.cwd, 'switch', '-c', 'unexpected')
   await assert.rejects(open('WP3'), /ownership changed/)
   const trial = trialBus()
-  const controller = executionController(trial.bus, directory, source)
+  const controller = trialController(trial.bus, directory, source)
   await assert.rejects(controller.start(), /ownership changed/)
   assert.equal(trial.calls.length, 1)
   assert.equal(trial.calls[0].cwd, a.cwd)
@@ -243,7 +244,7 @@ test('clean completion requires independent checks and approval, unblocks same-t
   git(cwd, 'remote', 'set-url', 'origin', 'git@github.com:team/demo.git')
   const trial = trialBus()
   trial.observed = true
-  const c = executionController(trial.bus, directory, source)
+  const c = trialController(trial.bus, directory, source)
   async function report(body: object) {
     const job = trial.calls.at(-1)!
     assert.equal(await c.native(job.runId, nativeReport(job, body)), true)
@@ -316,7 +317,7 @@ test('checks run on dirty state or under an exception cannot authorize a clean r
         '## WP1 — Existing filter\n- [ ] T1 — Verify original\n  - Done when: Filters persist')
       const tree = await open('WP1')
       const trial = trialBus()
-      const c = executionController(trial.bus, directory, source)
+      const c = trialController(trial.bus, directory, source)
       const event = { terminal: 'observed' as const, success: true, summary: 'finished' }
       const [worker] = await c.start()
       const file = join(tree.cwd, 'dirty-during-verification')
@@ -465,7 +466,7 @@ test('targeted stop releases only the selected runner after exact exit proof', a
   await open('WP1')
   await open('WP2')
   const trial = trialBus()
-  const controller = executionController(trial.bus, directory, source)
+  const controller = trialController(trial.bus, directory, source)
   const [one, two] = await controller.start()
   trial.ambiguous = true
   await assert.rejects(controller.stopRunner(one), /identify/)
@@ -482,7 +483,7 @@ test('terminal before report and concurrent stop settle a matching worker once',
   const { directory, source, open } = await fixture(t)
   await open('WP1')
   const trial = trialBus()
-  const controller = executionController(trial.bus, directory, source)
+  const controller = trialController(trial.bus, directory, source)
   const [runId] = await controller.start()
   const { toolCallId } = trial.calls[0]
   trial.observed = true
