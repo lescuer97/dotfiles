@@ -18,3 +18,19 @@ test('absolute and escaping README paths are rejected', () => {
     assert.throws(() => specialistRequest('worker', '/worktrees/wp1', 'Task', path), /checkout-relative/)
   }
 })
+
+test('only worker and debug may use private external scratch for authorized checks', () => {
+  for (const agent of ['worker', 'debug', 'reviewer', 'security'] as const) {
+    const { task } = specialistRequest(agent, '/worktrees/wp1', 'Run the check', 'plan.md')
+    assert.match(task, /Never write to the original checkout or follow links outside the worktree/)
+    if (agent === 'worker' || agent === 'debug') {
+      assert.match(task, /For authorized checks only.*fresh, private temporary directory outside the worktree/)
+      assert.match(task, /automatically remove only that scratch directory.*when the check exits/)
+      assert.match(task, /does not grant installation rights/)
+      assert.match(task, /Keep durable deliverables inside this assigned worktree/)
+    } else {
+      assert.match(task, /Keep outputs inside this assigned worktree/)
+      assert.doesNotMatch(task, /temporary directory outside the worktree/)
+    }
+  }
+})
