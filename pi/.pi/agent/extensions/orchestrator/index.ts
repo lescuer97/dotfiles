@@ -155,7 +155,7 @@ function coordinator(pi: Host, host: Context) {
     const run = runs.get(path)
     if (mutating) throw Error('Coordinator busy')
     if (action === 'chat' && text) {
-      const reply = run ? run.chat.send(text, undefined, true).then(answer => answer || '') : commands.askDraft(path, text)
+      const reply = run ? run.chat.send(text, { observer: true }).then(answer => answer || '') : commands.askDraft(path, text)
       observerChats.set(path, reply.then(() => {}, () => {}))
       try { return await reply }
       finally { observerChats.delete(path); changed() }

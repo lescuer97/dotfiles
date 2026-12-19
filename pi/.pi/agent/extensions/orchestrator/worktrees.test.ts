@@ -354,7 +354,7 @@ async function blockedWorker(t: TestContext) {
 
 test('permission chat rejects shell proposals, retries existing work, and gates verification exceptions', async t => {
   const { tree, trial, run, control, finish, denied, reply, evidence } = await blockedWorker(t)
-  const ask = (text: string) => run.chat.send(text, 'WP1')
+  const ask = (text: string) => run.chat.send(text, { scope: 'WP1' })
   reply({ answer: 'Missing cache' })
   assert.equal(await ask('Why is WP1 blocked?'), 'Missing cache')
   assert.equal(trial.calls.length, 1)
@@ -392,7 +392,7 @@ test('permission chat rejects shell proposals, retries existing work, and gates 
 
 test('operator-authorized dependency acquisition verifies artifacts before retrying only the blocked role', async t => {
   const { tree, trial, run, denied, request, receipts, reply, finish, control } = await blockedWorker(t)
-  const ask = () => run.chat.send('Install the dependencies that are needed by the failed worker in WP1', 'WP1')
+  const ask = () => run.chat.send('Install the dependencies that are needed by the failed worker in WP1', { scope: 'WP1' })
   await run.execution.pause()
   reply({ answer: 'Acquire the required inputs.', offered: { kind: 'acquire' } })
   assert.match(String(await ask()), /Acquisition declined/)
@@ -401,7 +401,7 @@ test('operator-authorized dependency acquisition verifies artifacts before retry
   reply({ answer: 'No eligible blocker.' })
   assert.match(String(await ask()), /No eligible blocker/)
   assert.match(String(await run.chat.send('Can you install dependencies for WP1?')), /No eligible blocker/)
-  assert.match(String(await run.chat.send('Install missing dependencies for WP2', 'WP1')), /Which single target/)
+  assert.match(String(await run.chat.send('Install missing dependencies for WP2', { scope: 'WP1' })), /Which single target/)
   assert.equal(trial.calls.length, 1)
   await run.execution.resume()
   const complete = async (sha256 = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', path = 'input.lock') => {

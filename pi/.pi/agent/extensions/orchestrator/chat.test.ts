@@ -7,6 +7,7 @@ import { history, ask, steer } from './chat.ts'
 import { createPlan } from './create.ts'
 import type { ParentBus } from './rpc.ts'
 import { actionFixture } from './actions-fixture.ts'
+import { observerRequest } from './driver.ts'
 
 const delivered = { state: 'delivered', deliveryStatus: 'delivered', targets: [{ index: 0, state: 'delivered' }] }
 
@@ -57,7 +58,7 @@ test('operator orders steer exactly one current specialist through the registere
   const [wp2, wp3] = trial.calls
   reply({ answer: 'Repeat the original check.', offered: { kind: 'steer', instructions: 'Rerun the original acceptance check' } })
   assert.match(String(await run.chat.send('Have WP2’s running worker rerun its original check')), /WP2 · T4 · worker · Guidance delivered/)
-  assert.match(String(await run.chat.send('Tell the worker to rerun its check', 'WP3')), /WP3 · T5 · worker · Guidance delivered/)
+  assert.match(String(await run.chat.send('Tell the worker to rerun its check', { scope: 'WP3' })), /WP3 · T5 · worker · Guidance delivered/)
   assert.deepEqual(trial.steering.map(value => value.id), [wp2.runId, wp3.runId])
   assert.equal(control.confirms, 0)
   assert.deepEqual(evidence().context.attempts.map((a: { packageId: string }) => a.packageId), ['WP3'])
@@ -83,7 +84,10 @@ test('operator orders steer exactly one current specialist through the registere
     await assert.rejects(run.chat.send('Fix WP2'), /out-of-scope/)
   }
   reply({ answer: 'Guidance', offered: { kind: 'steer', instructions: 'Check existing inputs' } })
-  await assert.rejects(run.chat.send('Fix WP2', undefined, true), /out-of-scope/)
+  await assert.rejects(run.chat.send('Fix WP2', { observer: true }), /out-of-scope/)
+  await assert.rejects(observerRequest.run({ id: 'observer', signal: new AbortController().signal }, () =>
+    run.chat.send('Fix WP2', { observer: false })), /out-of-scope/)
+  assert.equal(trial.steering.length, 2)
   reply({ answer: 'Race', wait: true, offered: { kind: 'steer', instructions: 'Check existing inputs' } })
   const raced = assert.rejects(run.chat.send('Fix WP2 now'), /WP2 changed/)
   await t.waitFor(() => assert.match(evidence().message, /^Fix WP2 now$/))
@@ -109,18 +113,18 @@ test('a non-permission finding can explain, retry, and independently reverify on
   await finish(worker, fail)
   reply({ answer: 'The preferences fixture exited without a result.' })
   const before = trial.methods.length
-  assert.match(String(await run.chat.send('Why is WP3 blocked?', 'WP3')), /fixture exited/)
+  assert.match(String(await run.chat.send('Why is WP3 blocked?', { scope: 'WP3' })), /fixture exited/)
   assert.match(evidence().context.attempts.at(-1).evidence, /preferences fixture/)
   assert.equal(trial.methods.length, before)
   reply({ answer: 'Retry the work.', offered: { kind: 'retry',
     instructions: 'Inspect the existing edits and preserve the original acceptance check.' } })
-  assert.match(String(await run.chat.send('Can you fix WP3?', 'WP3')), /WP3 · T5 · worker retry queued/)
+  assert.match(String(await run.chat.send('Can you fix WP3?', { scope: 'WP3' })), /WP3 · T5 · worker retry queued/)
   const retry = trial.calls.at(-1)!
   assert.equal(retry.cwd, worker.cwd)
   assert.match(retry.task, /Inspect the existing edits.*preserve the original acceptance check/)
   await finish(retry, fail)
   reply({ answer: 'Recheck.', offered: { kind: 'reverify' } })
-  assert.match(String(await run.chat.send('Recheck the existing edits', 'WP3')), /WP3 · T5 · independent verification queued/)
+  assert.match(String(await run.chat.send('Recheck the existing edits', { scope: 'WP3' })), /WP3 · T5 · independent verification queued/)
   assert.equal(trial.calls.at(-1)!.agent, 'debug')
   assert.match(trial.calls.at(-1)!.task, /Acceptance: Preferences persist/)
   assert.ok((await run.execution.inspect()).attempts.some(a => a.runId === unrelated.runId && a.state === 'running'))

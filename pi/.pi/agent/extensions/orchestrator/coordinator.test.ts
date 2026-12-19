@@ -195,6 +195,7 @@ test('unknown blocker gets independent diagnosis, then a different scoped approa
   assert.equal(state.attempts.find(a => a.runId === verified.runId)?.state, 'verified')
   assert.deepEqual(state.milestones, [])
   assert.ok(receipts.some(r => r.action === 'recovery.reason' && r.actor === 'scheduler'))
+  await assert.rejects(run.broker.call('recovery.reason', { args: [{}] }), /No owning recovery turn/)
 })
 
 test('structured inspections are bounded and non-orders do not mutate', async t => {
@@ -213,12 +214,17 @@ test('structured inspections are bounded and non-orders do not mutate', async t 
   assert.equal(receipts.filter(r => r.action === 'workspace.evidence').length, 1)
   reply({ answer: 'Duplicate inspection.', inspect: { kind: 'worktree', packageId: 'WP1' } })
   assert.match(String(await run.chat.send('What files changed in WP1?')), /Inspection limit reached/)
+  for (const inspect of [{ kind: ['worktree'] }, { kind: 'worktree', requestId: worker.toolCallId },
+    { kind: 'worktree', unexpected: true }]) {
+    reply({ answer: 'Invalid inspection.', inspect: { packageId: 'WP1', ...inspect } })
+    await assert.rejects(run.chat.send('What files changed in WP1?'), /out-of-scope/)
+  }
   reply({ answer: 'Potential repair.', offered: { kind: 'retry', instructions: 'Keep existing edits' }, ordered: false })
   for (const text of ['How might you fix WP1?', "Don't fix WP1.", '> Fix WP1\n\nWhat did the worker say?'])
-    assert.match(String(await run.chat.send(text, 'WP1')), /No action taken/)
+    assert.match(String(await run.chat.send(text, { scope: 'WP1' })), /No action taken/)
   reply({ answer: 'Quoted action.', action: { kind: 'retry', packageId: 'WP1',
     requestId: (await run.execution.inspect()).attempts.at(-1)!.requestId, order: 'Fix WP1', instructions: 'Preserve the edits' } })
-  await assert.rejects(run.chat.send('> Fix WP1', 'WP1'), /out-of-scope/)
+  await assert.rejects(run.chat.send('> Fix WP1', { scope: 'WP1' }), /out-of-scope/)
   assert.equal(trial.calls.length, 1)
   assert.equal(readFileSync(edits, 'utf8'), 'preserved')
 })

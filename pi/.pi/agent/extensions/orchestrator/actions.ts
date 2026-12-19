@@ -181,54 +181,56 @@ export function actionContext(run: Run, source: Source, turn: Turn, owner: boole
   const quoteFree = operatorText(turn.message)
   const named = ids(quoteFree, /\bWP[1-9]\d*\b/g)
   const tasks = ids(quoteFree, /\bT[1-9]\d*\b/g)
-  const request = turn.scope && run.attempts.find(a => a.requestId === turn.scope)
-  const selected = request ? request.packageId : turn.scope
-  const namedRunner = run.attempts.filter(a => a.runId && quoteFree.split(/[\s()[\],.:]+/).includes(a.runId))
-  const matching = unique([...named, ...namedRunner.map(a => a.packageId),
+  const request = turn.scope ? run.attempts.find(a => a.requestId === turn.scope) : undefined
+  const selected = request?.packageId ?? turn.scope
+  const words = new Set(quoteFree.split(/[\s()[\],.:]+/))
+  const namedRunners = run.attempts.filter(a => a.runId && words.has(a.runId))
+  const matching = unique([...named, ...namedRunners.map(a => a.packageId),
     ...plan.packages.filter(p => p.tasks.some(t => tasks.includes(t.id))).map(p => p.id)])
-  const conflict = matching.length > 1 || (selected && matching.some(id => id !== selected)) ||
-    tasks.length > 1 || namedRunner.length > 1
+  const conflict = matching.length > 1 || tasks.length > 1 || namedRunners.length > 1 ||
+    (!!selected && matching.length === 1 && matching[0] !== selected)
   const scoped = selected ?? (matching.length === 1 ? matching[0] : undefined)
   const latest = new Map(run.attempts.map(a => [`${a.packageId}:${a.stage ?? a.task}`, a]))
+  const busy = new Set(run.attempts.filter(active).map(a => a.packageId))
   const open = [...latest.values()].filter(a => (!scoped || a.packageId === scoped) &&
     (!tasks.length || tasks.includes(a.task)) && (!request || a.requestId === request.requestId) &&
-    (!namedRunner.length || a.requestId === namedRunner[0].requestId))
-  const blocked = open.filter(a => a.state === 'blocked' && !a.resolveInputs && !a.repair &&
-    !run.attempts.some(other => other.packageId === a.packageId && active(other)))
+    (!namedRunners.length || a.requestId === namedRunners[0].requestId))
+  const blocked = open.filter(a => a.state === 'blocked' && !a.resolveInputs && !a.repair && !busy.has(a.packageId))
   const running = open.filter(a => a.state === 'running' && a.runId && !a.operatorStopped)
-  const idleChecks = scoped && !blocked.length && !running.length &&
-    !run.rounds.some(r => r.packageId === scoped) && !run.attempts.some(a => a.packageId === scoped && active(a))
+  const scopedRound = scoped ? run.rounds.findLast(r => r.packageId === scoped) : undefined
+  const idleChecks = scoped && !blocked.length && !running.length && !scopedRound && !busy.has(scoped)
     ? open.filter(a => !a.stage && ['needs-check', 'implemented', 'verified'].includes(a.state)) : []
   // Live control requires a selection or an explicit package, task or runner.
   const candidates = [...running, ...blocked, ...idleChecks]
   const attempt = candidates.length === 1 && (scoped || candidates[0].state !== 'running') ? candidates[0] : undefined
   const packageId = scoped ?? attempt?.packageId
   const tree = run.workspaces.find(w => w.packageId === packageId)
-  const idle = !run.attempts.some(a => a.packageId === packageId && active(a))
-  const round = run.rounds.findLast(r => r.packageId === packageId)
+  const round = scoped ? scopedRound : run.rounds.findLast(r => r.packageId === packageId)
+  const idle = packageId === undefined || !busy.has(packageId)
+  const targetTree = current && !conflict && !run.milestones.some(m => m.packageId === packageId) ? tree : undefined
+  const canAct = owner && quoteFree && !outsideGrant.test(quoteFree)
+  const packageOnly = scoped && idle && !tasks.length && !request
+  const relevant = (id: string) => !packageId || id === packageId
   let review: ReturnType<ReturnType<typeof reworkTarget>['evidence']> | undefined
   let checkoutError: string | undefined
   let stamp: string | undefined
-  if (tree && current && !conflict && !tree.pendingSetup && !run.milestones.some(m => m.packageId === packageId)) {
-    try { stamp = packageStamp(run, plan, tree.packageId) }
+  if (targetTree && !targetTree.pendingSetup) {
+    try { stamp = packageStamp(run, plan, targetTree.packageId) }
     catch { checkoutError = 'Checkout identity changed; reconcile first.' }
     if (stamp && round && idle) {
-      try { review = reworkTarget(run, source, tree.packageId).evidence() }
+      try { review = reworkTarget(run, source, targetTree.packageId).evidence() }
       catch { /* No eligible review excerpt. */ }
     }
   }
   const actions: Selection[] = []
-  if (owner && quoteFree && !outsideGrant.test(quoteFree) && current && !conflict && tree && scoped &&
-      idle && !tasks.length && !request && !run.milestones.some(m => m.packageId === packageId))
-    actions.push({ kind: 'recreate_worktree', target: { packageId: tree.packageId,
-      stamp: stateStamp(run, plan, tree.packageId, 'recreate') } })
-  if (owner && quoteFree && !outsideGrant.test(quoteFree) && stamp && tree && !conflict) {
-    const target = { packageId: tree.packageId, requestId: attempt?.requestId, stamp }
+  if (canAct && targetTree && packageOnly)
+    actions.push({ kind: 'recreate_worktree', target: { packageId: targetTree.packageId,
+      stamp: stateStamp(run, plan, targetTree.packageId, 'recreate') } })
+  if (canAct && stamp && targetTree) {
+    const target = { packageId: targetTree.packageId, requestId: attempt?.requestId, stamp }
     const identity = { target, task: attempt?.stage ?? attempt?.task, stage: attempt?.stage, runId: attempt?.runId,
       agent: attempt?.agent, check: attempt?.check }
-    const offer = (kind: Kind, packageOnly = false) => actions.push(packageOnly
-      ? { kind, target: { packageId: tree.packageId, stamp: stamp! }, reviewToken: review?.token }
-      : { kind, ...identity })
+    const offer = (kind: Kind) => actions.push({ kind, ...identity })
     if (attempt?.state === 'running') {
       if (!run.paused) offer('steer')
       offer('stop')
@@ -242,27 +244,24 @@ export function actionContext(run: Run, source: Source, turn: Turn, owner: boole
         if (attempt.agent === 'debug') offer('exception')
       }
     }
-    if (attempt && idleChecks.some(a => a.requestId === attempt.requestId)) offer('reverify')
-    if (scoped && !tasks.length && !request && idle) {
-      if (review) offer('rework', true)
-      offer('repair', true)
-      offer('restart', true)
-      offer('revise', true)
+    if (attempt && idleChecks.includes(attempt)) offer('reverify')
+    if (packageOnly) {
+      const target = { packageId: targetTree.packageId, stamp }
+      if (review) actions.push({ kind: 'rework', target, reviewToken: review.token })
+      for (const kind of ['repair', 'restart', 'revise'] as const) actions.push({ kind, target, reviewToken: review?.token })
     }
   }
-  const relevant = scoped ? [scoped] : packageId ? [packageId] : undefined
   const summaries = (attempts: Attempt[]) => attempts.slice(-24).map(a => ({
     packageId: a.packageId, task: a.task, stage: a.stage, agent: a.agent, runId: a.runId, requestId: a.requestId,
     state: a.state, category: a.category, need: a.need, check: bounded(a.check, 1200),
     evidence: bounded(a.evidence ?? '', 1000), recovery: a.recovery && bounded(a.recovery.detail, 800),
   }))
-  const scopedAttempts = (attempts: Attempt[]) => attempts.filter(a => !relevant || relevant.includes(a.packageId))
+  const scopedAttempts = (attempts: Attempt[]) => attempts.filter(a => relevant(a.packageId))
   const labels = unique((conflict ? [...(selected ? [selected] : []), ...matching] : candidates.map(a =>
     `${a.packageId} · ${a.stage ?? a.task} · ${a.agent}`))).slice(0, 12)
   const restriction = !current ? 'The approved plan changed. Reconcile first.'
     : conflict || (!actions.length && labels.length > 1) ? `Which single target? ${labels.join('; ')}`
-    : checkoutError ?? (tree?.pendingSetup ? `${packageId} needs workspace setup approval.`
-      : undefined)
+    : checkoutError ?? (tree?.pendingSetup ? `${packageId} needs workspace setup approval.` : undefined)
   return { actions, restriction, cwd: stamp && tree ? tree.cwd : plan.cwd,
     inspection: conflict ? [] : plan.packages.filter(p => !scoped || p.id === scoped).map(p => ({
       packageId: p.id, requests: open.filter(a => a.packageId === p.id && a.runId)
@@ -272,7 +271,7 @@ export function actionContext(run: Run, source: Source, turn: Turn, owner: boole
       selected: scoped, paused: run.paused, current, owner, restriction, packageId,
       workspace: stamp && tree ? { cwd: tree.cwd, branch: tree.branch, base: tree.base } : undefined,
       approval: run.approval?.fingerprint,
-      plan: bounded(JSON.stringify(plan.packages.filter(p => !relevant || relevant.includes(p.id))), 16000),
+      plan: bounded(JSON.stringify(plan.packages.filter(p => relevant(p.id))), 16000),
       attempts: summaries(scopedAttempts(run.attempts)),
       history: summaries(scopedAttempts([...run.retries.slice(-6), ...run.corrections.slice(-6)].flatMap(r => r.retired))),
       integrated: run.milestones.map(m => m.packageId), pendingSetup: !!tree?.pendingSetup,
@@ -282,7 +281,7 @@ export function actionContext(run: Run, source: Source, turn: Turn, owner: boole
   }
 }
 
-const needsGuidance = (kind: unknown) => ['steer', 'retry', 'exception', 'revise'].includes(String(kind))
+const needsGuidance = (kind: Kind) => ['steer', 'retry', 'exception', 'revise'].includes(kind)
 export const safeGuidance = (value: unknown, exception = false): value is string =>
   typeof value === 'string' && !!value.trim() && value.length <= 2000 &&
   !outsideGrant.test(value) && !/```|\$\(|&&|\|\|/.test(value) && (exception || !weakensCheck.test(value))
@@ -291,29 +290,37 @@ export function matchingAction(context: ActionContext, { kind, packageId, reques
   return context.actions.find(a => kind === a.kind && packageId === a.target.packageId && requestId === a.target.requestId)
 }
 
+const onlyKeys = (value: object, ...allowed: string[]) => Object.keys(value).every(key => allowed.includes(key))
+function invalidProposal(): never {
+  throw Error('Invalid or out-of-scope orchestrator proposal. No action taken.')
+}
+
 export function parseDecision(raw: string, context: ActionContext, speech: string, allowActions: boolean): Decision {
   const reply = object(JSON.parse(raw))
-  const proposal = object(reply.action)
-  const { kind, instructions } = proposal
-  const guidance = needsGuidance(kind)
-  const expected = matchingAction(context, proposal)
+  if (typeof reply.answer !== 'string' || !reply.answer.trim() || reply.answer.length > 4000 ||
+      !onlyKeys(reply, 'answer', 'action', 'inspect')) invalidProposal()
+  const answer = reviewText(reply.answer)
+  if (reply.action !== undefined) {
+    const proposal = object(reply.action)
+    const expected = matchingAction(context, proposal)
+    const { order, instructions } = proposal
+    if (reply.inspect !== undefined || !allowActions || !expected ||
+        !onlyKeys(proposal, 'kind', 'packageId', 'requestId', 'instructions', 'order') ||
+        typeof order !== 'string' || !order.trim() || !speech.includes(order)) invalidProposal()
+    const { kind, target: { packageId, requestId } } = expected
+    if (needsGuidance(kind) ? !safeGuidance(instructions, kind === 'exception') : instructions !== undefined) invalidProposal()
+    return { answer, action: { kind, packageId, requestId,
+      instructions: typeof instructions === 'string' ? reviewText(instructions.trim()) : undefined } }
+  }
+  if (reply.inspect === undefined) return { answer }
   const inspection = object(reply.inspect)
   const target = context.inspection.find(t => t.packageId === inspection.packageId)
-  if (typeof reply.answer !== 'string' || !reply.answer.trim() || reply.answer.length > 4000 ||
-      Object.keys(reply).some(key => !['answer', 'action', 'inspect'].includes(key)) ||
-      (reply.action !== undefined && (reply.inspect !== undefined || !allowActions || !expected ||
-        typeof proposal.order !== 'string' || !proposal.order.trim() || !speech.includes(proposal.order) ||
-        Object.keys(proposal).some(k => !['kind', 'packageId', 'requestId', 'instructions', 'order'].includes(k)) ||
-        (guidance ? !safeGuidance(instructions, kind === 'exception') : instructions !== undefined))) ||
-      (reply.inspect !== undefined && (!target || !['worktree', 'activity', 'inputs'].includes(String(inspection.kind)) ||
-        Object.keys(inspection).some(k => !['kind', 'packageId', 'requestId'].includes(k)) ||
-        (inspection.kind === 'activity' ? !target.requests.some(a => a.requestId === inspection.requestId) : inspection.requestId !== undefined))))
-    throw Error('Invalid or out-of-scope orchestrator proposal. No action taken.')
-  return { answer: reviewText(reply.answer), ...(reply.inspect !== undefined && { inspect: inspection as Decision['inspect'] }),
-    ...(reply.action !== undefined && {
-    action: { kind: expected!.kind, packageId: expected!.target.packageId,
-      requestId: expected!.target.requestId, instructions: typeof instructions === 'string' ? reviewText(instructions.trim()) : undefined },
-  }) }
+  const { kind, requestId } = inspection
+  if (!target || !onlyKeys(inspection, 'kind', 'packageId', 'requestId')) invalidProposal()
+  if (kind === 'activity') {
+    if (!target.requests.some(a => a.requestId === requestId)) invalidProposal()
+  } else if ((kind !== 'worktree' && kind !== 'inputs') || requestId !== undefined) invalidProposal()
+  return { answer, inspect: inspection as Decision['inspect'] }
 }
 
 export const sensitivePath = /(?:^|[/._-])(?:credentials?|secrets?|private[_-]?keys?|\.?env|\.?npmrc|id_rsa|id_ed25519)(?:$|[/._-])|\.(?:pem|key|p12|pfx)$/i

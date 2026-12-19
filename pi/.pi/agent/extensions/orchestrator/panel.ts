@@ -264,7 +264,7 @@ export async function perform(ctx: Context, run: Run, action: string): Promise<v
   if (mode === 'chat' || mode === 'steer' || mode === 'changes')
     return conversationPane(ctx, run.directory, action,
       text => mode === 'steer' ? run.worker.steer(id, text) :
-        mode === 'changes' ? run.chat.send(text, undefined, false, id) : run.chat.send(text, id), run)
+        run.chat.send(text, mode === 'changes' ? { packageId: id } : { scope: id }), run)
   if (mode === 'edit' || mode === 'reconcile' || mode === 'propose' || mode === 'followup')
     return run.execution.edit(mode, id)
   if (mode === 'start' || mode === 'resume' || mode === 'pause') return run.execution[mode]()

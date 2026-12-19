@@ -7,7 +7,8 @@ import { history } from './chat.ts'
 import type { Context } from './host.ts'
 import { observerRequest } from './driver.ts'
 import { Pool } from './pool.ts'
-import { open, parseReviewFeedback } from './run.ts'
+import { open } from './run.ts'
+import { parseReviewFeedback } from './turns.ts'
 import { overrideEnv, testPlan } from './test-fixture.ts'
 import { nativeReport, trialBus } from './trial-bus.ts'
 
@@ -87,14 +88,14 @@ Preserve insertion order.
     await taskCheck('Filters persist')
     await finish(latest(), { implemented: true, summary: 'filter list readable' })
     await taskCheck('Read in saved order')
-    const send = () => run.chat.send('Keep saved filters in insertion order', undefined, false, 'WP1')
+    const send = () => run.chat.send('Keep saved filters in insertion order', { packageId: 'WP1' })
     await assert.rejects(send(), /active.*specialists.*retry/)
     await reviewCheck('simplify')
     await reviewTail()
 
-    await assert.rejects(run.chat.send('/changes WP1 Fix order', undefined, true), /trusted coordinator/)
+    await assert.rejects(run.chat.send('/changes WP1 Fix order', { observer: true }), /trusted coordinator/)
     await assert.rejects(observerRequest.run({ id: 'observer', signal: new AbortController().signal }, send), /trusted coordinator/)
-    await assert.rejects(run.chat.send('## WP2\n\nFix export', undefined, false, 'WP1'), /WP2 comment/)
+    await assert.rejects(run.chat.send('## WP2\n\nFix export', { packageId: 'WP1' }), /WP2 comment/)
     assert.equal(existsSync(input), false)
     reply('WP2')
     await assert.rejects(send(), /different-package correction/)
@@ -122,7 +123,7 @@ Preserve insertion order.
     assert.equal((await run.execution.inspect()).corrections.length, 0)
     decide = () => true
     writeFileSync(mockReply, '{"answer":"The patch currently reverses the order."}')
-    assert.match(String(await run.chat.send('Why is the order reversed?', undefined, false, 'WP1')), /currently reverses/)
+    assert.match(String(await run.chat.send('Why is the order reversed?', { packageId: 'WP1' })), /currently reverses/)
     assert.equal((await run.execution.inspect()).corrections.length, 0)
     reply()
     writeFileSync(file, 'stale snapshot\n')
@@ -210,6 +211,9 @@ test('only an explicit plan-chat command or a scoped pane routes review feedback
   for (const message of ['Please fix WP1', '> /changes WP1 Fix this', '## WP1\n\nFix this', 'old note\n/changes WP1 Fix it'])
     assert.equal(parseReviewFeedback(message), undefined)
   assert.equal(parseReviewFeedback('/changes WP1 Fix it', undefined, 'blocker'), undefined)
+  assert.equal(parseReviewFeedback('Fix it', undefined, 'WP1'), undefined)
+  assert.deepEqual(parseReviewFeedback('/changes WP1 Fix it', undefined, 'WP1'), { packageId: 'WP1', feedback: 'Fix it' })
+  assert.throws(() => parseReviewFeedback('/changes WP2 Fix it', undefined, 'WP1'), /targets WP1/)
   assert.deepEqual(parseReviewFeedback('  /changes WP1 Fix it\n\n## WP1\n\n> quoted', undefined),
     { packageId: 'WP1', feedback: 'Fix it\n\n## WP1\n\n> quoted' })
   assert.throws(() => parseReviewFeedback('/changes WP2 Fix it', 'WP1'), /targets WP1/)

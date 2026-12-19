@@ -190,7 +190,7 @@ test('denied acquisition leaves specific attention and does not hold a separate 
   assert.match(history(directory).join('\n'), /WP2 · T4 · debug · deferred/)
   reply({ answer: 'The exact export check could not load its dependency.' })
   const before = trial.methods.length
-  assert.match(String(await run.chat.send('Why is WP2 blocked?', 'WP2')), /could not load/)
+  assert.match(String(await run.chat.send('Why is WP2 blocked?', { scope: 'WP2' })), /could not load/)
   assert.match(evidence().context.attempts.at(-1).evidence, /acquisition denied/)
   assert.equal(trial.methods.length, before)
 })

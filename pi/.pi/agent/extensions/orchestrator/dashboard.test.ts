@@ -145,7 +145,7 @@ test('Request changes shares the live Neovim draft and restores all text on decl
   shell.handleInput!('\r')
   render()
   assert.equal(await done, true)
-  assert.deepEqual(sent, [original, undefined, false, 'WP1'])
+  assert.deepEqual(sent, [original, { packageId: 'WP1' }])
   assert.match(draft.text, /Review from Neovim\n\n## WP1.*Arrived while confirming/s)
 })
 
