@@ -340,6 +340,7 @@ async function schedule(bus: ParentBus, directory: string, source: Source, limit
 // acknowledgement, status label or an agent's own prose is not exit evidence.
 export type Completion = {
   runId: string; terminal: 'observed'; success: boolean; summary: string
+  reportIssue?: boolean
   correctable?: boolean
   requestScope?: boolean
   category?: Attempt['category']

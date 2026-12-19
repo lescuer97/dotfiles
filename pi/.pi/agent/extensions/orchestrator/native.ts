@@ -31,33 +31,44 @@ export function responseFormat(a: Attempt) {
 }
 
 const text = (value: unknown): value is string => typeof value === 'string' && !!value.trim() && value.length <= 12000
+const interrupted = (value: Record<string, unknown>) =>
+  ['skipped', 'stopped', 'rejected', 'interrupted', 'timedOut', 'cancelled'].some(key => value[key] === true)
+const rejection = (value: Record<string, unknown>) => {
+  const status = object(value.acceptance).status
+  return status === 'rejected' || status === 'review-required' ? status : undefined
+}
 
 // Status and identity come from the parent runtime, never the child's JSON.
 export function parseReport(a: Attempt, event: unknown): Report | undefined {
   const e = object(event)
   if (!a.runId || e.runId !== a.runId || e.toolCallId !== `rpc-spawn-${a.requestId}`) return
   const failure = (summary: string): Report => ({ runId: a.runId!, success: false, summary })
+  const invalid = (summary: string): Report => ({ ...failure(summary), reportIssue: true })
   if (e.mode !== 'single' || !Array.isArray(e.results) || e.results.length !== 1) return failure('Expected one specialist result')
   const child = object(e.results[0])
   if (child.agent !== a.agent) return failure('Wrong specialist')
-  for (const ledger of [object(e.acceptance), object(child.acceptance)]) {
-    if (ledger.status === 'rejected' || ledger.status === 'review-required') {
-      return failure('Native acceptance ' + ledger.status + (text(child.error) ? ': ' + child.error : ''))
-    }
-  }
+  const rejected = rejection(e) ?? rejection(child)
+  if (rejected) return failure('Native acceptance ' + rejected + (text(child.error) ? ': ' + child.error : ''))
   if (child.success !== true || e.success !== true || e.state !== 'complete' ||
-      child.outputPartial || child.truncated || child.error || child.skipped || child.interrupted || child.stopped || child.timedOut) return failure(text(child.error) ? child.error : 'Specialist failed or returned partial output')
-  if (typeof child.output !== 'string' || !child.output.trim()) return failure('Missing JSON report. Inspect existing edits before retrying or reverifying.')
-  if (!text(child.output)) return failure('JSON report exceeded the response limit')
+      child.error || e.error || interrupted(e) || interrupted(child)) return failure(text(child.error) ? child.error : 'Specialist failed')
+  if (child.outputPartial || child.truncated || e.outputPartial || e.truncated) return invalid('Specialist report was truncated')
+  if (typeof child.output !== 'string' || !child.output.trim()) return invalid('Missing JSON report')
+  if (!text(child.output)) return invalid('JSON report exceeded the response limit')
   let body: Record<string, unknown>
-  try { body = object(JSON.parse(child.output)) } catch { return failure('Invalid JSON response') }
+  try { body = object(JSON.parse(child.output)) } catch { return invalid('Invalid JSON response') }
+  if (interrupted(body)) return failure('Specialist did not complete the required work')
+  if (body.truncated === true || body.outputPartial === true) return invalid('Specialist report was truncated')
+  if (a.stage && ((body.stage !== undefined && body.stage !== a.stage) || (body.digest !== undefined && body.digest !== a.digest)))
+    return failure('Mismatched review identity')
+  if (!a.stage && a.agent !== 'worker' && body.check !== undefined && body.check !== a.check)
+    return failure('Wrong acceptance check')
   const category = body.category ?? undefined
   if (category !== undefined && category !== 'permission' && category !== 'ambiguity' &&
-      category !== 'infrastructure' && category !== 'changes-requested') return failure('Invalid failure category')
-  if (category && (body.implemented === true || body.passed === true)) return failure('Conflicting verdict and failure category')
+      category !== 'infrastructure' && category !== 'changes-requested') return invalid('Invalid failure category')
+  if (category && (body.implemented === true || body.passed === true)) return invalid('Conflicting verdict and failure category')
   const blocked = (summary: string, assessed = false): Report => {
     const result = failure(summary)
-    if (!category) return failure('Missing failure category. ' + summary)
+    if (!category) return invalid('Missing failure category. ' + summary)
     result.category = category
     if (!a.stage && category === 'permission' && (body.need === 'dependencies' || body.need === 'network'))
       result.need = body.need
@@ -67,41 +78,48 @@ export function parseReport(a: Attempt, event: unknown): Report | undefined {
   const report: Report = { runId: a.runId, success: true, summary: 'Completed' }
   if (!a.stage && a.agent === 'worker') {
     if (body.implemented === false && text(body.summary)) return blocked(body.summary)
-    if (body.implemented !== true || !text(body.summary)) return failure('Implementation not confirmed')
+    if (body.implemented !== true || !text(body.summary)) return invalid('Implementation not confirmed')
     report.summary = body.summary
     return report
   }
-  if (!text(body.evidence) || typeof body.passed !== 'boolean') return failure('Missing evidence or verdict')
+  if (!text(body.evidence) || typeof body.passed !== 'boolean') return invalid('Missing evidence or verdict')
   if (a.stage) {
-    if (body.stage !== a.stage || !a.digest || body.digest !== a.digest || typeof body.complete !== 'boolean') return failure('Mismatched or incomplete review')
+    if (body.stage !== a.stage || !a.digest || body.digest !== a.digest) return invalid('Missing review identity')
+    if (typeof body.complete !== 'boolean') return invalid('Missing review coverage')
     if (!body.passed || !body.complete) {
       const assessment = (a.stage === 'final' && a.agent === 'debug') ||
         (['standards', 'spec'].includes(a.stage) && a.agent === 'reviewer') ||
         (a.stage === 'security' && a.agent === 'security')
-      const result = blocked(body.evidence, assessment && body.complete && !body.passed)
+      const result = blocked(body.evidence, assessment && body.complete && !body.passed &&
+        body.correctable !== false && body.requestScope !== true &&
+        (body.extraPaths === undefined || Array.isArray(body.extraPaths) && !body.extraPaths.length))
       if (a.stage === 'simplify' && a.agent === 'worker' && !body.passed && !body.complete &&
           category === 'changes-requested' && body.requestScope === true) result.requestScope = true
+      if (!body.complete && !result.requestScope && (!category || category === 'changes-requested'))
+        result.reportIssue = true
       return result
     }
     report.summary = body.evidence
     report.review = { digest: a.digest, complete: body.complete, passed: body.passed, evidence: body.evidence }
     if (a.stage === 'scope') {
       if (a.agent !== 'reviewer' || !Array.isArray(body.extraPaths) || !body.extraPaths.every(e => text(object(e).path) && text(object(e).reason)))
-        return failure('Expected a reviewed list of additional paths')
+        return invalid('Expected a reviewed list of additional paths')
       report.review.extraPaths = body.extraPaths
     }
     if (a.stage === 'draft') {
       const draft = object(body.draft)
-      if (!text(draft.description) || !Array.isArray(draft.commits) || !draft.commits.length || !draft.commits.every(text)) return failure('Invalid draft')
+      if (!text(draft.description) || !Array.isArray(draft.commits) || !draft.commits.length || !draft.commits.every(text)) return invalid('Invalid draft')
       const paths = draft.paths
       if (!Array.isArray(paths) ||
           paths.length !== draft.commits.length || !paths.every(group => Array.isArray(group) && group.length && group.every(text))) {
-        return failure('Expected one non-empty path group per commit')
+        return invalid('Expected one non-empty path group per commit')
       }
       report.review.draft = { commits: draft.commits, description: draft.description, paths }
     }
   } else {
+    if (body.check === undefined) return invalid('Missing acceptance check identity')
     if (body.check !== a.check) return failure('Wrong acceptance check')
+    if (body.complete === false && !category) return invalid('Incomplete acceptance evidence')
     if (!body.passed) return blocked(body.evidence, a.agent === 'debug')
     if (a.agent === 'dependency-resolver') {
       if (!Array.isArray(body.artifacts) || !body.artifacts.length || body.artifacts.length > 32 ||
@@ -119,4 +137,28 @@ export function observed(details: Record<string, unknown>, a: Attempt) {
   const proof = object(object(details.lifecycleStatus).processTerminal)
   return !!a.runId && details.runId === a.runId && details.toolCallId === `rpc-spawn-${a.requestId}` &&
     proof.version === 1 && proof.runId === a.runId && proof.state === 'observed' && proof.childIndex === undefined && text(proof.runnerProcessInstanceId)
+}
+
+export function orphanReport(a: Attempt, status: Record<string, unknown>): Report {
+  const parsed = Array.isArray(status.results) ? parseReport(a, status) : undefined
+  if (parsed) return parsed
+  const complete = status.state === 'complete' && status.success !== false &&
+    (status.agent === undefined || status.agent === a.agent) &&
+    !rejection(status) && !status.error && !interrupted(status)
+  return { runId: a.runId!, success: false,
+    summary: complete ? 'Observed completed runner, but its JSON report was missing' : 'Runner exited without an attributable specialist report.',
+    ...(complete && { reportIssue: true }) }
+}
+
+// Reports can arrive before the terminal status. A cached positive report
+// cannot override an explicit rejection or failure from the exact runner.
+export function terminalFailure(a: Attempt, status: Record<string, unknown>): Report | undefined {
+  const child = Array.isArray(status.results) && status.results.length === 1 ? object(status.results[0]) : {}
+  const rejected = rejection(status) ?? rejection(child)
+  if (rejected || status.success === false || child.success === false || status.error || child.error ||
+      interrupted(status) || interrupted(child) || ['failed', 'stopped', 'cancelled', 'rejected', 'skipped'].includes(String(status.state)) ||
+      (typeof status.agent === 'string' && status.agent !== a.agent) ||
+      (typeof child.agent === 'string' && child.agent !== a.agent))
+    return { runId: a.runId!, success: false,
+      summary: rejected ? 'Native acceptance ' + rejected : 'Exact runner status did not confirm successful completion.' }
 }

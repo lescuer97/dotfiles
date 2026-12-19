@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { randomUUID } from 'node:crypto'
 import type { Attempt } from './binding.ts'
-import { observed, parseReport, responseFormat } from './native.ts'
+import { observed, orphanReport, parseReport, responseFormat } from './native.ts'
 import { call, Unconfirmed } from './rpc.ts'
 import orchestrator from './index.ts'
 
@@ -109,6 +109,14 @@ test('native rejection and partial or multiple payloads cannot certify work', ()
   for (const patch of [{ acceptance: { status: 'rejected' } }, { truncated: true }, { output: child.output + '\n{}' }]) {
     assert.equal(parseReport(attempt, { ...event, results: [{ ...child, ...patch }] })?.success, false)
   }
+})
+
+test('a successfully exited runtime without a report is incomplete, not passed or rejected', () => {
+  const status = { state: 'complete', success: true, runId, toolCallId, agent: 'debug' }
+  assert.equal(orphanReport(attempt, status).reportIssue, true)
+  assert.equal(orphanReport(attempt, status).success, false)
+  for (const change of [{ acceptance: { status: 'rejected' } }, { agent: 'worker' }, { skipped: true }, { state: 'stopped' }])
+    assert.equal(orphanReport(attempt, { ...status, ...change }).reportIssue, undefined)
 })
 
 test('only explicit, complete negative assessments authorize corrections', () => {
