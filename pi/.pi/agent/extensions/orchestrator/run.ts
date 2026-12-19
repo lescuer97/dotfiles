@@ -100,8 +100,6 @@ export async function open(
     cwd => ready.has(cwd),
     {
       correctAutomatic: (id: string): Promise<void> => review.correctAutomatic(id),
-      repair: (id: string, description: string, evidence: string): Promise<string> =>
-        workspace.repair(id, description, evidence, true),
     },
     cwd => workspace.install(cwd, 'worker', false, 'background'),
     {

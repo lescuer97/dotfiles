@@ -340,7 +340,7 @@ test('checks run on dirty state or under an exception cannot authorize a clean r
       await c.completed({ ...event, runId: debug,
         verification: { check: 'Filters persist', passed: true, evidence: 'Observed fixture' } })
       if (reason === 'dirty at exit') rmSync(file)
-      await assert.rejects(c.review('WP1', [], false), /full check for T1/)
+      await assert.rejects(c.review('WP1', [], false), reason === 'exception' ? /Verify all tasks/ : /full check for T1/)
       assert.deepEqual((await c.inspect()).milestones, [])
     })
   }

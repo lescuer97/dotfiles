@@ -413,7 +413,8 @@ export async function perform(ctx: Context, run: Run, action: string): Promise<v
   }
   if (mode === 'resolve') return resolveBlock(ctx, run, id)
   if (mode === 'retry' || mode === 'reverify') {
-    return run.worker.retry(id, mode === 'reverify')
+    await run.worker.retry(id, mode === 'reverify')
+    return
   }
   if (mode === 'activity' || mode === 'steer') {
     for (;;) {

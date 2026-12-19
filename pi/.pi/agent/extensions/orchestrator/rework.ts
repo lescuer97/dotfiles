@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { active, reviewPlan, type Attempt, type Round, type Run, type Source } from './binding.ts'
-import { recheckFields, validate } from './review.ts'
+import { noChangeEvidence, recheckFields, validate } from './review.ts'
 import { checkWorkspace } from './worktrees.ts'
 
 function bounded(text: string, limit: number) {
@@ -26,10 +26,9 @@ export function reworkTarget(run: Run, source: Source, packageId: string, includ
   if (run.milestones.some(m => m.packageId === packageId)) throw Error(`${packageId} is already integrated. Use a follow-up.`)
   const attempts = run.attempts.filter(a => a.packageId === packageId)
   if (attempts.some(active)) throw Error(`${packageId} still has active or unconfirmed specialists. Wait for exit (or reconcile), then retry with your draft.`)
-  if (round?.noChange) throw Error(`${packageId} was verified without a diff. Use Propose changes if the approved outcome needs revision.`)
-  if (tree.pendingSetup || !round?.snapshot || round.stale ||
+  if (tree.pendingSetup || !round || (!round.snapshot && !round.noChange) || round.stale ||
       !pkg.tasks.every(t => attempts.findLast(a => !a.stage && a.task === t.id)?.state === 'verified') ||
-      !attempts.some(a => a.stage && a.round === round.number) ||
+      (!round.noChange && !attempts.some(a => a.stage && a.round === round.number)) ||
       attempts.some(a => a.state === 'blocked' || a.repair?.status === 'pending'))
     throw Error(`${packageId} needs a current, idle review snapshot. Resolve blockers or rerun review before retrying.`)
   const head = checkWorkspace(plan.cwd, tree)
@@ -42,7 +41,13 @@ export function reworkTarget(run: Run, source: Source, packageId: string, includ
   if (round.paths.some(path => /(?:^|[/._-])(?:credentials?|secrets?|private[_-]?keys?|\.?env|\.?npmrc)(?:$|[/._-])|\.(?:pem|key|p12|pfx)$/i.test(path)))
     throw Error('Review diff has a sensitive path. Inspect locally; no feedback sent.')
   let diff: string
-  try { diff = validate(tree, round, includeDiff ? 24000 : 0) }
+  try {
+    if (round.noChange) {
+      if (JSON.stringify(noChangeEvidence(run, plan, packageId)) !== JSON.stringify(round.noChange))
+        throw Error('Changed evidence')
+      diff = ''
+    } else diff = validate(tree, round, includeDiff ? 24000 : 0)
+  }
   catch { throw Error(`${packageId} review snapshot changed. Run a fresh review before retrying.`) }
   const evidence = () => {
     const prerequisites = run.milestones.filter(m => pkg.blockers.includes(m.packageId))
@@ -56,7 +61,7 @@ export function reworkTarget(run: Run, source: Source, packageId: string, includ
       approvedRequirements: bounded(JSON.stringify({ context: reviewText(pkg.context), tasks: pkg.tasks.map(t =>
         ({ ...t, title: reviewText(t.title), doneWhen: reviewText(t.doneWhen) })), dependencies: pkg.blockers, prerequisites }), 16000),
       workspace: { branch: tree.branch, base: tree.base, head, planFingerprint: plan.fingerprint },
-      review: { round: round.number, digest: round.snapshot!.digest, docs: round.documentApi, drafted: !!round.draft },
+      review: { round: round.number, digest: round.snapshot?.digest, noChange: !!round.noChange, docs: round.documentApi, drafted: !!round.draft },
       history: bounded(JSON.stringify({
         attempts: attempts.slice(-30).map(summarize), omittedAttempts: Math.max(0, attempts.length - 30),
         retries: retries.slice(-6).map(r => r.retired.slice(-3).map(summarize)), retryCount: retries.length,

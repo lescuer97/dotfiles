@@ -9,6 +9,7 @@ import { testCheckout } from './test-fixture.ts'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { proveDuplicate, proveOwned } from './ownership.ts'
+import { misplaced } from './repair.ts'
 
 function transcript(folder:string, parent:string, cwd:string, mode:string, path:string, content:string, start:string, end:string) {
   const pair = (name:string, args:object, text:string) => [
@@ -105,14 +106,7 @@ for (const interrupt of [false, true]) test('record repair before verification, 
   await bindPlan(directory, source, plan.fingerprint)
   ensureIntegration(directory, source)
   const trial = trialBus()
-  const controller = executionController(trial.bus, directory, source, undefined, undefined, {
-    correctAutomatic: (id): Promise<void> => controller.correctAutomatic(id),
-    async repair(id, description, evidence): Promise<string> {
-      const result = await controller.repair(id, description, evidence, true)
-      if (interrupt) throw Error('interrupted after repair')
-      return result
-    },
-  })
+  const controller = executionController(trial.bus, directory, source)
   const tree = await controller.provision('WP1', plan.head)
   const [runId] = await controller.start()
   const parentSessionId = randomUUID()
@@ -135,16 +129,21 @@ for (const interrupt of [false, true]) test('record repair before verification, 
   }
   const done = { terminal:'observed' as const, success:true, runId, summary:'done' }
   const [debug] = await controller.completed(done)
-  const outcome = controller.completed({...done, runId:debug, success:false, summary:'misplaced output/data.csv should be example/output/data.csv'})
+  assert.deepEqual(await controller.completed({ ...done, runId: debug, success: false,
+    summary: 'misplaced output/data.csv should be example/output/data.csv' }), [])
+  assert.ok(existsSync(join(tree.cwd, path)), 'no automatic move or deletion')
+  const fix = misplaced(source, plan.fingerprint, await controller.inspect(), 'WP1')
+  assert.ok(fix)
+  const applied = await controller.repair('WP1', fix.description, fix.evidence)
   if (interrupt) {
-    await assert.rejects(outcome, /interrupted after repair/)
     const reopened = executionController(trial.bus, directory, source)
     assert.deepEqual(await reopened.resume(), [])
     const receipt = (await reopened.inspect()).attempts.at(-1)?.repair
     assert.equal(receipt?.status, 'applied')
     assert.match(receipt.description, /Remove duplicate output\/data.csv/)
   } else {
-    assert.equal((await outcome).length, 1)
+    await controller.repaired('WP1', applied)
+    assert.equal((await controller.resume()).length, 1)
     assert.equal(trial.calls.at(-1)?.agent, 'debug')
     const state = await controller.inspect()
     assert.equal(state.corrections[0].retired.at(-1)?.repair?.status, 'applied')
