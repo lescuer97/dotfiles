@@ -82,6 +82,7 @@ export function createBroker(orchestratorId: string, checkout: (packageId?: stri
     },
   }
   const enqueue = serialQueue()
+  const pending = new Map<string, number>()
 
   function check(params: unknown) {
     if (!broker.started || object(params).orchestratorId !== orchestratorId) throw Error('Orchestrator unavailable')
@@ -97,25 +98,33 @@ export function createBroker(orchestratorId: string, checkout: (packageId?: stri
       },
       comment(ctx: Context) {
         // Serialize the lookup as well as the append to preserve arrival order.
-        return invoke(broker, orchestratorId, 'orchestrator.comment', () => true, () => enqueue(async () => {
+        return invoke(broker, orchestratorId, 'orchestrator.comment', () => true, () => {
           check(ctx.params)
           const { packageId } = object(ctx.params)
           if (packageId !== undefined && (typeof packageId !== 'string' || !/^WP[1-9]\d*$/.test(packageId)))
             throw Error('Invalid package')
-          const cwd = await checkout(packageId)
-          check(ctx.params)
-          const block = formatComment(ctx.params, cwd)
-          const suffix = (draft.text ? '\n\n' : '') + block
-          draft.text += suffix
-          // A closed editor cannot undo the append. A rejection would invite duplicates.
-          try { broker.localBus.emit('draft.append', suffix) }
-          catch { /* Reopening the draft reads the committed text. */ }
-          return { accepted: true }
-        }))
+          const scope = packageId ?? 'General'
+          pending.set(scope, (pending.get(scope) ?? 0) + 1)
+          return enqueue(async () => {
+            const cwd = await checkout(packageId)
+            check(ctx.params)
+            const block = formatComment(ctx.params, cwd)
+            const suffix = (draft.text ? '\n\n' : '') + block
+            draft.text += suffix
+            // A closed editor cannot undo the append. A rejection would invite duplicates.
+            try { broker.localBus.emit('draft.append', suffix) }
+            catch { /* Reopening the draft reads the committed text. */ }
+            return { accepted: true }
+          }).finally(() => {
+            const count = pending.get(scope) ?? 1
+            if (count === 1) pending.delete(scope)
+            else pending.set(scope, count - 1)
+          })
+        })
       },
     },
   })
-  return { broker, draft }
+  return { broker, draft, pendingFeedback: (packageId: string) => pending.has(packageId) || pending.has('General') }
 }
 
 export type ChatDraft = ReturnType<typeof createBroker>['draft']

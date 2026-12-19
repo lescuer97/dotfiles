@@ -397,7 +397,8 @@ export async function perform(ctx: Context, run: Run, action: string): Promise<v
   }
   if (mode === 'nvim') return run.editor.open(id)
   if (mode === 'draft') {
-    const { draft, groups, kind } = await run.review.proposal(id)
+    const proposal = await run.review.proposal(id)
+    const { draft, groups, kind } = proposal
     await show(ctx, [
       ...groups.map(({ title, paths }, i) => ({
         id: 'commit-' + i,
@@ -405,6 +406,7 @@ export async function perform(ctx: Context, run: Run, action: string): Promise<v
         details: [id + ' · Commit ' + (i + 1) + ' of ' + groups.length, clean(title), ...paths.map(path => clean(path))],
       })),
       { id: 'description', label: kind === 'no-change' ? 'Verified without changes' : 'Description & checks', details: [draft.description] },
+      ...(proposal.kind === 'changes' ? [{ id: 'snapshot', label: 'Reviewed diff', details: [proposal.digest, clean(proposal.draft.preview)] }] : []),
       { id: 'back', label: 'Back to plan', action: 'back', details: ['Return without committing.'] },
     ], {})
     return

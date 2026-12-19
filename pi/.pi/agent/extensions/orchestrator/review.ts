@@ -264,7 +264,7 @@ export function delivery(run: Run, plan: ReturnType<typeof reviewPlan>, packageI
   const tree = run.workspaces.find(w => w.packageId === packageId)
   if (run.approval?.fingerprint !== plan.fingerprint || !round?.draft || !tree) throw Error('No approved delivery draft')
   checkWorkspace(plan.cwd, tree)
-  validate(tree, round)
+  const preview = validate(tree, round, 24000)
   const skipped = run.attempts.filter(a => a.packageId === packageId && a.round === round.number && a.state === 'skipped')
     .map(a => a.stage + ': ' + a.evidence)
   const evidence = ['final', 'standards', 'spec', 'security'].map(stage => {
@@ -273,7 +273,7 @@ export function delivery(run: Run, plan: ReturnType<typeof reviewPlan>, packageI
     return `- ${stage}: ${a.evidence}`
   })
   for (const item of skipped) if (!evidence.includes('- ' + item)) evidence.push('- ' + item)
-  return { skipped, branch: tree.branch, description: `${round.draft.description}\n\n## Verification\n${evidence.join('\n')}` }
+  return { preview, skipped, branch: tree.branch, description: `${round.draft.description}\n\n## Verification\n${evidence.join('\n')}` }
 }
 
 // A reviewer can nominate existing code only. Never follow links, accept Git

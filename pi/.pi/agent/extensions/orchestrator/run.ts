@@ -22,6 +22,7 @@ import { call, object, type ParentBus } from './rpc.ts'
 import { checkWorkspace, PendingMerges } from './worktrees.ts'
 import { verifyDependencies } from './dependencies.ts'
 import { reviewPaths } from './review.ts'
+import { missingRequiredReview } from './milestone.ts'
 
 export async function open(
   pi: Pick<Host, 'events' | 'getCommands'>,
@@ -140,7 +141,24 @@ export async function open(
     checkWorkspace(plan.cwd, tree)
     return tree.cwd
   }
-  const { broker, draft } = createBroker(orchestratorId, id => workspace.checkout(id))
+  const { broker, draft, pendingFeedback } = createBroker(orchestratorId, id => workspace.checkout(id))
+  const feedbackEpoch = new Map<string, number>()
+  const feedbackOpen = new Map<string, number>()
+  const bumpFeedback = (id: string) => feedbackEpoch.set(id, (feedbackEpoch.get(id) ?? 0) + 1)
+  function hasFeedback(id: string, text: string) {
+    let scope = 'General'
+    for (const line of text.split('\n')) {
+      const heading = /^## (WP[1-9]\d*|General)\s*$/.exec(line)
+      if (heading) {
+        scope = heading[1]
+        if (scope === id || scope === 'General') return true
+      } else if (line.trim() && (scope === id || scope === 'General')) return true
+    }
+    return false
+  }
+  const offFeedback = draft.onAppend(suffix => {
+    for (const pkg of plan.packages) if (hasFeedback(pkg.id, suffix)) bumpFeedback(pkg.id)
+  })
   let socket: Awaited<ReturnType<typeof listenSocket>> | undefined
   const register = services(broker, available, directory)
   const github = register('github', {
@@ -222,24 +240,34 @@ export async function open(
       fingerprint = next.fingerprint
     },
   })
+  const isOperator = () => commandContext.getStore()?.actor === 'operator' && available()
+  function requireOperator() {
+    if (!isOperator()) throw Error('Use the trusted coordinator window to request an action.')
+  }
   const chat = register('chat', {
     async send(text: string, id?: string, observer = false, packageId?: string): Promise<string | false> {
       observer ||= commandContext.getStore()?.actor === 'observer'
       const request = parseReviewFeedback(text, packageId, id)
       if (!request) return messageRun({ directory, plan, execution, worker, blocker }, text, id, observer ? undefined : ctx, chatSkills(pi))
-      const checkOwner = () => {
-        if (observer || !available()) throw Error('Request changes from the trusted coordinator window.')
+      if (observer) throw Error('Request changes from the trusted coordinator window.')
+      requireOperator()
+      const scope = request.packageId
+      bumpFeedback(scope)
+      feedbackOpen.set(scope, (feedbackOpen.get(scope) ?? 0) + 1)
+      try {
+        const { token, cwd, context } = await controller.reworkContext(request.packageId)
+        requireOperator()
+        return await discussReview(directory, cwd, request.packageId, context, request.feedback, async (instruction, answer) => {
+          requireOperator()
+          if (!await confirm(`Request changes · ${request.packageId}?`, answer + '\n\nExact worker instructions:\n' + instruction)) return false
+          requireOperator()
+          const receipt = await controller.rework(request.packageId, token, instruction)
+          changed()
+          return receipt
+        })
+      } finally {
+        feedbackOpen.set(scope, (feedbackOpen.get(scope) ?? 1) - 1)
       }
-      checkOwner()
-      const { token, cwd, context } = await controller.reworkContext(request.packageId)
-      checkOwner()
-      return discussReview(directory, cwd, request.packageId, context, request.feedback, async (instruction, answer) => {
-        if (!await confirm(`Request changes · ${request.packageId}?`, answer + '\n\nExact worker instructions:\n' + instruction)) return false
-        checkOwner()
-        const receipt = await controller.rework(request.packageId, token, instruction)
-        changed()
-        return receipt
-      })
     },
   })
   const editor = register('editor', {
@@ -256,7 +284,7 @@ export async function open(
       await tracker.sample(sample, health.activity)
     },
   })
-  const off: Array<() => void> = [tracker.close]
+  const off: Array<() => void> = [tracker.close, offFeedback]
   async function detach() {
     stop.abort()
     try {
@@ -295,14 +323,29 @@ export async function open(
     if (reviewPlan(source).fingerprint !== fingerprint) throw Error('Checkout or plan changed; reconcile first')
   }
   async function integrate(id: string, noChange = false): Promise<void> {
+    requireOperator()
     checkPlan()
-    const proposal = await review.proposal(id)
-    if ((proposal.kind === 'no-change') !== noChange) throw Error('Review changed; refresh before approving')
-    if (proposal.kind === 'no-change') {
-      if (!await confirm(`Approve ${id} without changes?`, proposal.draft.description)) return
-      if (!available()) throw Error('Coordinator unavailable')
+    const epoch = feedbackEpoch.get(id)
+    const authorize = () => {
+      requireOperator()
+      checkPlan()
+      if (pendingFeedback(id) || hasFeedback(id, draft.text) || feedbackOpen.get(id) || feedbackEpoch.get(id) !== epoch)
+        throw Error(`${id} has pending or newer review feedback. Resolve the feedback and review again before accepting.`)
     }
-    const tip = await controller.integrate(proposal)
+    authorize()
+    const proposal = await review.proposal(id)
+    authorize()
+    if ((proposal.kind === 'no-change') !== noChange) throw Error('Review changed; refresh before approving')
+    if (missingRequiredReview(proposal)) throw Error('Required independent review was skipped. Run a complete review before acceptance.')
+    const details = proposal.kind === 'no-change' ? `Clean worktree at ${proposal.receipt.base}`
+      : `Worktree branch: ${proposal.draft.branch}\nBase: ${proposal.head}\nDiff digest: ${proposal.digest}\n\n` +
+        proposal.groups.map(g => `${g.title}\n${g.paths.join('\n')}`).join('\n\n') + '\n\n' +
+        proposal.draft.preview.slice(0, 4000) +
+        (proposal.draft.preview.length > 4000 ? '\n[Preview truncated. Inspect the complete diff before accepting.]' : '')
+    if (!await confirm(proposal.kind === 'no-change' ? `Approve ${id} without changes?` : `Accept this exact ${id} diff and commit plan?`,
+      `${details}\n\nEvidence and draft ID: ${proposal.approvalId}\n\n${proposal.draft.description}`)) return
+    authorize()
+    const tip = await controller.integrate(proposal, authorize)
     notify(proposal.kind === 'no-change' ? `Accepted ${id} without changes; integration remains at ${tip}.`
       : `Integrated ${id} at ${tip} on ${proposal.branch}.`)
     if (!(await execution.inspect()).paused) {

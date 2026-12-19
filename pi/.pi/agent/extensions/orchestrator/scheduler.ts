@@ -623,9 +623,10 @@ export function executionController(bus: ParentBus, directory: string, source: S
       return paused ? 'Correction queued. Choose Resume to run it.' : 'Correction queued for automatic revalidation and review.'
     }),
     proposal: (pkg: string) => enqueue(() => session(directory, run => proposal(run, source, pkg))),
-    integrate: (approved: Proposal) => enqueue(() => session(directory, run => {
+    integrate: (approved: Proposal, authorize?: () => void) => enqueue(() => session(directory, run => {
       bus.signal?.throwIfAborted()
-      return integrate(run, source, approved)
+      if (hooks?.available?.() === false) throw Error('Coordinator unavailable')
+      return integrate(run, source, approved, authorize)
     })),
     provision: (pkg: string, base: string, merged?: ReadonlySet<string>) => enqueue(() => provisionWorkspace(directory, source, pkg, base, merged)),
     start: () => enqueue(() => dispatch(true)),

@@ -12,6 +12,7 @@ export function specialistRequest(agent: Attempt['agent'], cwd: string, task: st
     'For outputs explicitly relative to the plan README or beside it, use ' + JSON.stringify(dirname(readme)) +
       ' as the base for implementation, checks and review. Use the worktree root for repository-relative paths.',
     'Keep outputs inside this assigned worktree. Never write to the original checkout or follow links outside the worktree. Report ambiguous locations as blocked.',
+    'Never stage, commit, create or change refs, integrate, publish, or accept your own work. The human alone can accept the exact reviewed snapshot.',
     'Inspect current files, prior edits and the exact acceptance check first. Distinguish setup failures from code defects. On a repeated failure, change the diagnostic approach or report the concrete blocker and smallest next action. Follow live coordinator guidance within scope. Return only the requested report.',
     ...(agent === 'debug' ? [
       'Reproduce the acceptance scenario independently. Give expected and observed behavior, the command and exit status, and which check distinguishes a code defect from a missing prerequisite.',
