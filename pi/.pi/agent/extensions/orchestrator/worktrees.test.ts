@@ -4,7 +4,9 @@ import { revise } from './revisions.ts'
 import { existsSync, readFileSync, rmSync, writeFileSync, renameSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { git, reviewPlan } from './binding.ts'
+import { git, reviewPlan, type Attempt } from './binding.ts'
+import { finishResolution } from './dependencies.ts'
+import { session } from './execution-state.ts'
 import { provisionWorkspace } from './worktrees.ts'
 import { exerciseScheduler } from './scheduler-trial.ts'
 import { executionController, inspectExecution } from './scheduler.ts'
@@ -442,6 +444,22 @@ test('operator-authorized dependency acquisition verifies artifacts before retry
   assert.equal(trial.calls.at(-1)!.agent, 'debug')
 })
 
+test('dependency settlement requires the exact unambiguous original request', async t => {
+  const { directory } = await fixture(t)
+  const original: Attempt = { requestId: 'original', packageId: 'WP1', task: 'T1', check: 'Filters persist',
+    state: 'blocked', agent: 'worker', resolveInputs: 'Verify the missing input' }
+  for (const [resolvesRequestId, ambiguous] of [[undefined, false], ['stale', false], ['original', true]] as const) {
+    await assert.rejects(session(directory, run => {
+      const { packageId, task, check } = original
+      const resolver: Attempt = { packageId, task, check, requestId: 'resolver', runId: 'runner', state: 'running',
+        agent: 'dependency-resolver', ...(resolvesRequestId && { resolvesRequestId }) }
+      run.attempts = ambiguous ? [original, { ...original, requestId: 'second' }, resolver] : [original, resolver]
+      return finishResolution(run, resolver, { runId: 'runner', terminal: 'observed', success: true, summary: 'ready' },
+        async () => assert.fail('The verifier must not run for an unmatched or ambiguous request'))
+    }), /Missing or changed dependency request/)
+  }
+})
+
 test('targeted stop releases only the selected runner after exact exit proof', async t => {
   const { directory, source, open } = await fixture(t, true)
   await open('WP1')
@@ -471,7 +489,7 @@ test('terminal before report and concurrent stop settle a matching worker once',
   const report = nativeReport({ runId, toolCallId, agent: 'worker' }, { implemented: true, summary: 'ready' })
   assert.equal(await controller.native(runId), false)
   assert.equal(await controller.native(runId, { ...report, toolCallId: 'stale' }), false)
-  assert.equal(await controller.settle('wrong-request', { runId, terminal: 'observed', success: true, summary: 'stale' }), false)
+  await assert.rejects(async () => controller.settle('wrong-request', { runId, terminal: 'observed', success: true, summary: 'stale' }), /No owning settlement turn/)
   await Promise.all([
     controller.native(runId, report).then(changed => assert.equal(changed, true)),
     assert.rejects(controller.stopRunner(runId), /no longer running/),

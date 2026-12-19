@@ -1,26 +1,23 @@
 import { misplaced, repair as applyRepair } from './repair.ts'
 import { SetupRequired } from './environment.ts'
 import { stopRunner } from './cancel.ts'
-import { finishResolution, verifyDependencies } from './dependencies.ts'
-import { actionContext, automaticDecision, checkGuard, checkRecreateGuard, guardFor, inspectWorkspace, installedInput, recoveryBudget, safeGuidance, sensitivePath, type AutomaticDecision, type Guard, type LockedInput, type RecoveryMode, type Turn } from './actions.ts'
+import { actionContext, automaticDecision, checkGuard, checkRecreateGuard, guardFor, inspectWorkspace, recoveryBudget, safeGuidance, type AutomaticDecision, type Guard, type LockedInput, type RecoveryMode, type Turn } from './actions.ts'
 import { serialQueue, type Pool } from './pool.ts'
 import { randomUUID } from 'node:crypto'
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
 import { createRegistry } from '@earendil-works/pi-durable'
-import { active, git, retire, permissionBlock, canSkip, currentException, reviewPlan, runDoc, taskCorrections, type Attempt, type Run, type Source, type Workspace } from './binding.ts'
+import { active, retire, permissionBlock, canSkip, currentException, reviewPlan, runDoc, taskCorrections, type Attempt, type Run, type Source, type Workspace } from './binding.ts'
 import { withCoordinator } from './durable.ts'
 import { call, object, CapacityFull, Unconfirmed, type ParentBus } from './rpc.ts'
 import { checkWorkspace, pinnedClean, provisionWorkspace } from './worktrees.ts'
-import { observed, orphanReport, parseReport, responseFormat, terminalFailure } from './native.ts'
-import { acceptStage, beginReview, nextReview, recheckFields, reviewStage, reconcileExpansion, reviewPaths, validate } from './review.ts'
+import { observed, responseFormat } from './native.ts'
+import { beginReview, nextReview, recheckFields, reviewStage, reviewPaths, validate } from './review.ts'
 import { integrate, proposal, type Proposal } from './milestone.ts'
 import { specialistRequest, validId } from './specialist.ts'
 import { queueRework, recordCorrection, reworkTarget, reviewText } from './rework.ts'
-import { createHash } from 'node:crypto'
-import { lstatSync, realpathSync } from 'node:fs'
-import { join } from 'node:path'
 import { recreateCheckout, recreation, verifyRecreated } from './recreate.ts'
 import { seal, session, snapshot, usedRunId } from './execution-state.ts'
+import { stopped, workerSettlement, type Completion } from './settlement.ts'
 
 export const inspectExecution = (directory: string) => session(directory, snapshot)
 
@@ -137,19 +134,6 @@ function queueRecovery(run: Run, a: Attempt, mode: RecoveryMode, detail: string,
   if (verify) run.attempts.push({ packageId, task, check, agent: 'worker',
     requestId: randomUUID(), state: 'implemented', evidence, recoveryOf: { requestId, mode } })
   return result
-}
-
-function progress(tree: Workspace) {
-  const paths = reviewPaths(tree).all
-  let bytes = 1024 * 1024
-  return createHash('sha256').update(JSON.stringify([paths.length, paths.slice(0, 40).map(path => {
-    if (sensitivePath.test(path)) return null
-    const file = join(tree.cwd, path)
-    const stat = lstatSync(file, { throwIfNoEntry: false })
-    if (!stat?.isFile() || stat.size > Math.min(bytes, 262144) || realpathSync(file) !== file) return [path, stat?.size]
-    bytes -= stat.size
-    return [path, git(tree.cwd, 'hash-object', '--no-filters', '--', path)]
-  })])).digest('hex')
 }
 
 // Shared, read-only selection. Health checks must never reserve work, capture
@@ -457,291 +441,6 @@ async function schedule(bus: ParentBus, directory: string, source: Source, limit
   })
 }
 
-// Supplied by the parent after observing the native runner exit. A launch
-// acknowledgement, status label or an agent's own prose is not exit evidence.
-export type Completion = {
-  runId: string; terminal: 'observed'; success: boolean; summary: string
-  reportIssue?: boolean
-  correctable?: boolean
-  requestScope?: boolean
-  category?: Attempt['category']
-  need?: Attempt['need']
-  artifacts?: { path: string; sha256: string }[]
-  verification?: { check: string; passed: boolean; evidence: string }
-  review?: Parameters<typeof acceptStage>[2]
-}
-
-const stopped = (runId: string): Completion => ({
-  runId, terminal: 'observed', success: false, category: 'infrastructure',
-  summary: 'Operator stopped this specialist. Inspect partial work before retrying.',
-})
-
-function recheckPackage(run: Run, packageId: string, evidence: string, receipt?: Run['corrections'][number]) {
-  const checks = run.attempts.filter(a => a.packageId === packageId && !a.stage && a.state === 'verified')
-  if (!checks.length) return
-  const retired: Attempt[] = JSON.parse(JSON.stringify(checks))
-  if (receipt) receipt.retired.push(...retired)
-  else for (const a of retired) run.retries.push({ task: a.task, retired: [a] })
-  const ids = new Set(retired.map(a => a.requestId))
-  run.attempts = run.attempts.filter(a => !ids.has(a.requestId))
-  for (const { task, check } of retired) {
-    if (!run.attempts.some(a => a.task === task && ['implemented', 'needs-check'].includes(a.state)))
-      run.attempts.push({ packageId, task, check, requestId: randomUUID(), agent: 'worker', state: 'implemented', evidence })
-  }
-}
-
-export function settle(directory: string, result: Completion, requestId?: string, verify = verifyDependencies,
-  proof?: Record<string, unknown>, operatorStopped = false, source?: Source) {
-  return session(directory, async run => {
-    const attempt = run.attempts.find(a => a.runId === result.runId && (requestId === undefined || a.requestId === requestId))
-    if (!attempt || !validId(result.runId) || !active(attempt) || result.terminal !== 'observed') return false
-    operatorStopped ||= attempt.operatorStopped === true
-    if (proof && !observed(proof, attempt)) return false
-    if (proof) {
-      const report = terminalFailure(attempt, proof) ?? attempt.report
-      if (report) result = { ...report, terminal: 'observed' }
-      attempt.exit = { fingerprint: run.approval!.fingerprint,
-        process: String(object(object(proof.lifecycleStatus).processTerminal).runnerProcessInstanceId) }
-    }
-    if (operatorStopped) {
-      attempt.operatorStopped = true
-      result = stopped(result.runId)
-    }
-    delete attempt.report
-    if (proof && source) {
-      try {
-        const plan = reviewPlan(source)
-        const tree = run.workspaces.find(w => w.packageId === attempt.packageId)
-        if (plan.fingerprint !== attempt.exit?.fingerprint || !tree || checkWorkspace(plan.cwd, tree) !== tree.base ||
-            (!attempt.stage && attempt.agent !== 'dependency-resolver' &&
-              plan.packages.find(p => p.id === attempt.packageId)?.tasks.find(t => t.id === attempt.task)?.doneWhen !== attempt.check))
-          throw Error('Approved plan, check or worktree HEAD changed')
-      } catch {
-        attempt.state = 'blocked'
-        attempt.evidence = 'Approved plan, check or worktree history changed. Preserve the checkout and reconcile manually.'
-        attempt.recovery = { status: 'deferred', detail: attempt.evidence }
-        return true
-      }
-    }
-    if (attempt.agent === 'dependency-resolver') {
-      await finishResolution(run, attempt, result, verify)
-      return true
-    }
-    const verification = result.verification
-    if (!reconcileExpansion(run, attempt)) {
-      attempt.state = 'blocked'
-      const rework = run.rounds.findLast(r => r.packageId === attempt.packageId)?.recheckTasks
-      attempt.evidence = (rework
-        ? 'Rework changed reviewed scope or removed the entire diff. Inspect the checkout and use Propose changes if scope must change. '
-        : 'Changes outside reviewed scope or invalid dependency. ') + result.summary
-      return true
-    }
-    const setupRecovery = attempt.recoveryOf?.mode === 'setup'
-    const setupOnly = setupRecovery && attempt.agent === 'worker'
-    let unchanged = !setupOnly
-    let resolved = !setupRecovery
-    if (setupRecovery) {
-      const tree = run.workspaces.find(w => w.packageId === attempt.packageId)
-      try {
-        const valid = !!tree && !!checkWorkspace(run.approval!.cwd, tree)
-        if (setupOnly) unchanged = valid && seal(tree) === attempt.recoveryOf?.seal
-        if (valid && unchanged && result.success && attempt.recoveryOf?.input) resolved = installedInput(tree, attempt.recoveryOf.input)
-      } catch { /* A missing dependency or mismatched checkout stays blocked. */ }
-    }
-    if (!unchanged) {
-      attempt.state = 'blocked'
-      attempt.evidence = 'Setup changed repository files or checkout identity. Inspect the worktree before retrying.'
-    } else if (result.success !== true) {
-      // A worker can request investigation, never authorize another writer.
-      const investigate = attempt.agent === 'worker' && !attempt.stage && !setupOnly &&
-        (result.category === 'changes-requested' && result.summary.trim() || proof && result.reportIssue)
-      attempt.state = investigate ? 'needs-check' : 'blocked'
-      attempt.evidence = result.summary.trim() || 'Specialist failed'
-      if (result.reportIssue) attempt.reportIssue = true
-    } else if (!resolved) {
-      attempt.state = 'blocked'
-      attempt.evidence = 'Setup did not produce the actual locked dependency in this worktree. No check was accepted.'
-    } else if (attempt.stage) {
-      acceptStage(run, attempt, result.review)
-      const round = run.rounds.findLast(r => r.packageId === attempt.packageId)
-      if (attempt.stage === 'simplify' && attempt.state === 'verified' && round?.recheckTasks) {
-        const packageId = attempt.packageId
-        const receipt = run.corrections.findLast(c => c.packageId === packageId && c.task === packageId)
-        recheckPackage(run, packageId, 'Repeat independent verification after package rework.', receipt)
-        delete round.recheckTasks
-        if (!round.paths.length) {
-          const stages = run.attempts.filter(a => a.packageId === packageId && a.stage)
-          if (stages.length) retire(run, ...stages)
-          run.rounds = run.rounds.filter(r => r.packageId !== packageId)
-        }
-      }
-    } else if (attempt.agent === 'worker') {
-      attempt.state = 'implemented'
-      attempt.evidence = result.summary
-    } else if (verification?.check === attempt.check && verification.passed === true && verification.evidence.trim()) {
-      if (proof) {
-        const tree = run.workspaces.find(w => w.packageId === attempt.packageId)
-        try {
-          if (!tree || attempt.verificationSeal !== seal(tree)) throw Error('Checkout changed')
-        } catch {
-          attempt.state = 'blocked'
-          attempt.evidence = 'Repository files changed during independent verification. Reverify the current checkout.'
-          attempt.recovery = { status: 'deferred', detail: attempt.evidence }
-          return true
-        }
-      }
-      if (currentException(run, attempt.packageId, attempt.task, attempt.check)) {
-        attempt.state = 'blocked'
-        attempt.evidence = 'A verification exception excluded evidence. Reverify the entire original check before acceptance.'
-        return true
-      }
-      attempt.state = 'verified'
-      attempt.evidence = verification.evidence
-      if (attempt.cleanBase) {
-        const tree = run.workspaces.find(w => w.packageId === attempt.packageId)
-        try {
-          if (!tree || tree.base !== attempt.cleanBase || !run.approval || !pinnedClean(run.approval.cwd, tree))
-            delete attempt.cleanBase
-        } catch { delete attempt.cleanBase }
-      }
-    } else {
-      attempt.state = 'blocked'
-      attempt.evidence = verification?.evidence.trim() || 'Missing or mismatched acceptance evidence'
-    }
-    if (attempt.state === 'blocked') {
-      if (proof) {
-        const tree = run.workspaces.find(w => w.packageId === attempt.packageId)
-        try { if (tree) attempt.progress = progress(tree) } catch { /* No progress proof. */ }
-      }
-      attempt.category = result.category
-      if (!attempt.stage && result.category === 'permission' && (result.need === 'dependencies' || result.need === 'network'))
-        attempt.need = result.need
-      if (attempt.stage === 'simplify' && result.category === 'changes-requested' && result.requestScope)
-        attempt.requestScope = true
-      attempt.correctable = result.correctable === true && result.category === 'changes-requested' &&
-        ['debug', 'reviewer', 'security'].includes(attempt.agent)
-    }
-    if (proof && attempt.state === 'blocked' && attempt.reportIssue && attempt.agent === 'worker' &&
-        (attempt.stage === 'simplify' || attempt.stage === 'document') && !operatorStopped) {
-      const round = run.rounds.findLast(r => r.packageId === attempt.packageId)
-      const tree = run.workspaces.find(w => w.packageId === attempt.packageId)
-      if (round && !round.stale && tree && round.number === attempt.round && round.snapshot?.digest === attempt.digest) {
-        const paths = reviewPaths(tree).all
-        if (paths.every(p => round.paths.includes(p))) {
-          const packageId = attempt.packageId
-          if (paths.length) {
-            round.paths = paths
-            delete round.recheckTasks
-            attempt.state = 'skipped'
-            attempt.evidence = 'Unconfirmed worker pass; all original checks and independent reviews must run again. ' + attempt.evidence
-          } else {
-            const stages = run.attempts.filter(a => a.packageId === packageId && a.stage)
-            retire(run, ...stages)
-            run.rounds = run.rounds.filter(r => r.packageId !== packageId)
-          }
-          recheckPackage(run, packageId, 'Repeat the full check after edits with no usable worker report.')
-          return true
-        }
-        round.stale = true
-      }
-    }
-    if (proof && attempt.state === 'blocked' && attempt.reportIssue && !setupOnly &&
-        !operatorStopped && !['permission', 'ambiguity'].includes(result.category ?? '') &&
-        (attempt.stage ? !['simplify', 'document'].includes(attempt.stage) : attempt.agent === 'debug')) {
-      const round = run.rounds.findLast(r => r.packageId === attempt.packageId)
-      const tree = run.workspaces.find(w => w.packageId === attempt.packageId)!
-      const already = run.retries.some(r => r.retired.some(a => a.packageId === attempt.packageId &&
-        a.task === attempt.task && a.digest === attempt.digest && a.check === attempt.check && a.reportIssue &&
-        a.exit?.fingerprint === attempt.exit?.fingerprint))
-      let same = !attempt.stage
-      if (attempt.stage && round && round.number === attempt.round && round.snapshot?.digest === attempt.digest) {
-        try { validate(tree, round); same = true }
-        catch { round.stale = true }
-      }
-      if (same && !already) {
-          const { packageId, task, check, stage, followUp } = attempt
-          const recoveryOf = attempt.recoveryOf && JSON.parse(JSON.stringify(attempt.recoveryOf))
-        retire(run, attempt)
-        if (stage && round) round.retryAxis = stage
-        else run.attempts.push({ packageId, task, check, agent: 'worker',
-          state: 'needs-check', requestId: randomUUID(), evidence: 'Repeat independent verification; the previous report was incomplete.',
-          ...(recoveryOf && { recoveryOf }), ...(followUp && { followUp }) })
-        return true
-      }
-    }
-    if (attempt.recoveryOf) {
-      if (attempt.state === 'blocked') attempt.recovery = { status: 'failed',
-        detail: `${attempt.evidence} Inspect this result before approving any new authority or retry.` }
-      else if (attempt.state === 'verified') attempt.recovery = { status: 'verified', detail: attempt.evidence ?? 'Original acceptance check verified.' }
-      else if (setupOnly) attempt.recovery = { status: 'queued', detail: 'Locked local input verified. Independent verification of the full original check is pending.' }
-    } else if (attempt.state === 'blocked' && (operatorStopped || run.paused)) {
-      attempt.recovery = { status: 'deferred', awaitingResume: !operatorStopped, detail: operatorStopped
-        ? 'Explicitly stopped. Inspect partial edits and choose a retry or reverify.'
-        : 'Plan paused. Choose Resume to reconcile before any automatic recovery.' }
-    }
-    // A corrective edit may change code shared with any earlier task. Retire
-    // old verdicts but keep implementations so only independent checks repeat.
-    if (!attempt.stage && attempt.agent === 'worker') {
-      const fix = taskCorrections(run, attempt.packageId, attempt.task).at(-1)
-      if (fix) {
-        const superseded = (a: Attempt) => !a.stage && a.packageId === attempt.packageId && a.state === 'verified'
-        const checks = run.attempts.filter(superseded)
-        if (checks.length) {
-          fix.retired.push(...JSON.parse(JSON.stringify(checks)))
-          run.attempts = run.attempts.filter(a => !superseded(a))
-        }
-      }
-    }
-    return true
-  })
-}
-
-type Settlement = {
-  settle(requestId: string, result: Completion, proof?: Record<string, unknown>, operatorStopped?: boolean): Promise<boolean>
-  reconcile(): Promise<void>
-  status(id: string): Promise<Record<string, unknown>>
-}
-
-// Reattach by exact RPC alias only. Never infer that a missing runner is safe
-// to replace. Even a terminal status needs a separate parent completion proof.
-async function reconcile(directory: string, source: Source, worker: Settlement, settleProven: Settlement['settle']) {
-  await pause(directory)
-  const { attempts } = await inspectExecution(directory)
-  for (const attempt of attempts.filter(active)) {
-    const alias = `rpc-spawn-${attempt.requestId}`
-    const details = await worker.status(alias)
-    const id = details.runId
-    if (!validId(id) || details.toolCallId !== alias || (attempt.runId && attempt.runId !== id)) {
-      throw Error('Unconfirmed runner; manual reconciliation required')
-    }
-    const confirmed = { ...attempt, runId: id }
-    if (observed(details, confirmed) && (attempt.report || attempt.operatorStopped ||
-        ['complete', 'failed', 'stopped', 'cancelled'].includes(String(details.state)))) {
-      if (!attempt.runId) await session(directory, run => {
-        if (usedRunId(run, id, attempt.requestId)) throw Error('Ambiguous run ID')
-        run.attempts.find(a => a.requestId === attempt.requestId)!.runId = id
-      })
-      const report = attempt.report ?? orphanReport(confirmed, details)
-      if (!await settleProven(attempt.requestId, { ...report, terminal: 'observed' }, details))
-        throw Error('Runner changed during reconciliation')
-      continue
-    }
-    await session(directory, run => {
-      const a = run.attempts.find(candidate => candidate.requestId === attempt.requestId)!
-      if (!active(a)) return
-      if (usedRunId(run, id, a.requestId)) throw Error('Ambiguous run ID')
-      a.runId = id
-      a.state = 'running'
-    })
-  }
-  await session(directory, run => {
-    if (reviewPlan(source).fingerprint !== run.approval?.fingerprint) throw Error('Plan or checkout changed')
-    for (const a of run.attempts) if (a.recovery?.status === 'reasoning') a.recovery = { status: 'deferred',
-      detail: 'Recovery reasoning was interrupted. Inspect the diagnosis before retrying.' }
-    run.paused = false
-  })
-}
-
 // One controller per parent session. Serialize notifications so an early close
 // cannot race the durable launch receipt, or two completions fight for the lock.
 export function executionController(bus: ParentBus, directory: string, source: Source, pool?: Pool, ready?: (cwd: string) => boolean, repair?: Repair, prepareEnvironment?: PrepareEnvironment, hooks?: DispatchHooks) {
@@ -764,26 +463,7 @@ export function executionController(bus: ParentBus, directory: string, source: S
   })
   const dispatch = (enable = false) => member ? member.dispatch(enable) : schedule(bus, directory, source, 2, 2, corrections, ready, prepareEnvironment)
   const enqueue = pool?.enqueue ?? serialQueue()
-  // The caller already owns the scheduler queue. These private actions must never re-enter it.
-  let dependencies = { verify: verifyDependencies }
-  let settling: { requestId: string; result: Completion } | undefined
-  async function settleProven(requestId: string, result: Completion, proof?: Record<string, unknown>, operatorStopped?: boolean) {
-    settling = { requestId, result }
-    try { return await worker.settle(requestId, result, proof, operatorStopped) }
-    finally { settling = undefined }
-  }
-  const settlement: Settlement = {
-    settle(requestId, result, proof, operatorStopped) {
-      if (worker !== settlement) {
-        if (settling?.requestId !== requestId || settling.result !== result) throw Error('No owning settlement turn')
-        settling = undefined
-      }
-      return settle(directory, result, requestId, dependencies.verify, proof, operatorStopped, source)
-    },
-    reconcile: () => reconcile(directory, source, worker, settleProven),
-    status: id => call(bus, randomUUID(), 'status', { id }),
-  }
-  let worker = settlement
+  const { native, settleProven, workerStatus, resume, ...settlement } = workerSettlement(bus, directory, source)
   function decideSetup(packageId: string, token: string, apply?: (cwd: string) => Promise<void>) {
     return enqueue(async () => {
       function current(run: Run) {
@@ -884,10 +564,6 @@ export function executionController(bus: ParentBus, directory: string, source: S
   }
   return {
     ...settlement,
-    connectSettlement(actions: Omit<Settlement, 'status'> & Partial<Pick<Settlement, 'status'>>, verifier: typeof dependencies) {
-      worker = { ...settlement, ...actions }
-      dependencies = verifier
-    },
     recoveryResult: (requestId: string) => session(directory, run => {
       const a = run.attempts.find(a => a.requestId === requestId) ??
         [...run.corrections, ...run.retries].findLast(c => c.retired.some(a => a.requestId === requestId))?.retired.find(a => a.requestId === requestId)
@@ -1171,7 +847,7 @@ export function executionController(bus: ParentBus, directory: string, source: S
       })
       if (guard) {
         const a = await current()
-        const status = await worker.status(runId)
+        const status = await workerStatus(runId)
         if (status.runId !== runId || status.toolCallId !== `rpc-spawn-${a.requestId}` ||
             observed(status, a) || object(object(status.lifecycleStatus).processTerminal).state === 'observed' ||
             ['complete', 'failed', 'stopped', 'cancelled'].includes(String(status.state)))
@@ -1203,26 +879,8 @@ export function executionController(bus: ParentBus, directory: string, source: S
       const updated = await settleProven(attempt.requestId, stopped(runId), undefined, true)
       if (updated) await dispatch()
     }),
-    // Either native notification can arrive first. Only the targeted status
-    // response can prove retirement. Keep the report durable across shutdown.
     native: (runId: string, event?: unknown) => enqueue(async () => {
-      const a = (await inspectExecution(directory)).attempts.find(a => a.runId === runId && active(a))
-      if (!a) return false
-      const incoming = parseReport(a, event)
-      const rejected = incoming && !incoming.success && !incoming.reportIssue && (a.report?.success || a.report?.reportIssue)
-      const report = rejected ? incoming : a.report ?? incoming
-      if (!report && !a.operatorStopped && event !== undefined) return false
-      if (report && (!a.report || rejected)) await session(directory, run => {
-        const current = run.attempts.find(item => item.runId === runId)!
-        if (active(current)) current.report = report
-      })
-      const details = await worker.status(runId)
-      if (!observed(details, a)) return false
-      const completion = terminalFailure(a, details) ?? report ?? (a.operatorStopped ? stopped(runId)
-        : Array.isArray(details.results) ? parseReport(a, details) : undefined)
-      // A process event can precede the completion envelope; don't infer a
-      // verdict from the terminal proof alone. Resume can retire an orphan.
-      if (!completion || !await settleProven(a.requestId, { ...completion, terminal: 'observed' }, details)) return false
+      if (!await native(runId, event)) return false
       await dispatch()
       return true
     }),
@@ -1357,7 +1015,7 @@ export function executionController(bus: ParentBus, directory: string, source: S
     }),
     resume: () => enqueue(async () => {
       member?.pause()
-      await worker.reconcile()
+      await resume()
       return dispatch(true)
     }),
     completed: (result: Completion) => enqueue(async () => {

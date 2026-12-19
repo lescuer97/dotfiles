@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { retire, type Attempt, type Run, type Workspace } from './binding.ts'
-import type { Completion } from './scheduler.ts'
+import type { Completion } from './settlement.ts'
 import { checkWorkspace } from './worktrees.ts'
 
 // This local action only verifies detached inputs. It never acquires the scheduler queue.
@@ -25,10 +25,9 @@ export async function verifyDependencies(project: string, tree: Workspace, check
 }
 
 export async function finishResolution(run: Run, attempt: Attempt, result: Completion, verify: typeof verifyDependencies) {
-  // Older reservations predate resolvesRequestId. Only an unambiguous original is safe.
   const originals = run.attempts.filter(a => a.task === attempt.task && a.packageId === attempt.packageId && a.resolveInputs)
   const original = originals[0]
-  if (originals.length !== 1 || (attempt.resolvesRequestId && original.requestId !== attempt.resolvesRequestId))
+  if (originals.length !== 1 || original.requestId !== attempt.resolvesRequestId)
     throw Error('Missing or changed dependency request')
   const tree = run.workspaces.find(w => w.packageId === attempt.packageId)!
   const error = await verify(run.approval!.cwd, { ...tree }, attempt.check, result)

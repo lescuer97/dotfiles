@@ -1,6 +1,6 @@
 import type { Attempt } from './binding.ts'
 import { object } from './rpc.ts'
-import type { Completion } from './scheduler.ts'
+import type { Completion } from './settlement.ts'
 
 export type Report = Omit<Completion, 'terminal'>
 

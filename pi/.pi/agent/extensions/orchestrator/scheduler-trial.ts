@@ -3,7 +3,8 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Source, Workspace } from './binding.ts'
 import { trialBus } from './trial-bus.ts'
-import { executionController, settle } from './scheduler.ts'
+import { executionController } from './scheduler.ts'
+import { settle } from './settlement.ts'
 
 // Real worktrees and SQLite, simulated parent RPC and observed close events.
 export async function exerciseScheduler(directory: string, source: Source, trees: Workspace[]) {

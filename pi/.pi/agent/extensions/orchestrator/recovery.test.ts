@@ -79,7 +79,7 @@ test('resume replays a proven early report through worker settlement exactly onc
   const { broker } = createBroker('recovery', async () => cwd)
   t.after(() => broker.stop())
   const register = services(broker, () => true)
-  reopened.connectSettlement(register('worker', { settle: reopened.settle, reconcile: reopened.reconcile }),
+  reopened.connectSettlement(register('worker', { settle: reopened.settle, reconcile: reopened.reconcile, status: reopened.status }),
     register('dependencies', { verify: verifyDependencies }))
   await broker.start()
   const calls = t.mock.method(broker, 'call')
@@ -97,6 +97,7 @@ test('resume replays a proven early report through worker settlement exactly onc
   assert.deepEqual(trial.calls.map(c => c.agent), ['worker', 'debug'])
   assert.deepEqual(calls.mock.calls.map(c => c.arguments[0]).sort(), [
     'worker.reconcile', 'worker.reconcile', 'worker.reconcile', 'worker.settle',
+    'worker.status', 'worker.status', 'worker.status',
   ])
 })
 
