@@ -106,6 +106,7 @@ test('all specialists have a single JSON payload with explicit success and failu
 })
 
 test('native rejection and partial or multiple payloads cannot certify work', () => {
+  assert.equal(parseReport(attempt, { ...event, results: [] })?.summary, 'Expected one specialist result')
   for (const patch of [{ acceptance: { status: 'rejected' } }, { truncated: true }, { output: child.output + '\n{}' }]) {
     assert.equal(parseReport(attempt, { ...event, results: [{ ...child, ...patch }] })?.success, false)
   }
@@ -113,10 +114,15 @@ test('native rejection and partial or multiple payloads cannot certify work', ()
 
 test('a successfully exited runtime without a report is incomplete, not passed or rejected', () => {
   const status = { state: 'complete', success: true, runId, toolCallId, agent: 'debug' }
-  assert.equal(orphanReport(attempt, status).reportIssue, true)
-  assert.equal(orphanReport(attempt, status).success, false)
-  for (const change of [{ acceptance: { status: 'rejected' } }, { agent: 'worker' }, { skipped: true }, { state: 'stopped' }])
-    assert.equal(orphanReport(attempt, { ...status, ...change }).reportIssue, undefined)
+  const empty = { ...status, mode: 'single', results: [] }
+  const missing = orphanReport(attempt, status)
+  assert.equal(missing.reportIssue, true)
+  assert.equal(missing.success, false)
+  assert.deepEqual(orphanReport(attempt, empty), missing)
+  assert.equal(orphanReport(attempt, event).success, true)
+  assert.equal(orphanReport(attempt, { ...event, results: [child, child] }).summary, 'Expected one specialist result')
+  for (const change of [{ acceptance: { status: 'rejected' } }, { agent: 'worker' }, { skipped: true }, { state: 'stopped' }, { success: false }])
+    assert.equal(orphanReport(attempt, { ...empty, ...change }).reportIssue, undefined)
 })
 
 test('only explicit, complete negative assessments authorize corrections', () => {

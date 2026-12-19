@@ -5,7 +5,7 @@ import { installedInput, sensitivePath } from '../coordinator/actions.ts'
 import { active, currentException, git, retire, reviewPlan, taskCorrections, type Attempt, type Run, type Source, type Workspace } from '../plans/binding.ts'
 import { finishResolution, verifyDependencies } from './dependencies.ts'
 import { seal, session, snapshot, usedRunId } from './execution-state.ts'
-import { observed, orphanReport, parseReport, terminalFailure } from './native.ts'
+import { observed, orphanReport, parseReport, parseStatusReport, terminalFailure } from './native.ts'
 import { acceptStage, reconcileExpansion, reviewPaths, validate } from '../review/review.ts'
 import { call, object, type ParentBus } from '../bus/rpc.ts'
 import { validId } from './specialist.ts'
@@ -339,8 +339,8 @@ export function workerSettlement(bus: ParentBus, directory: string, source: Sour
       })
       const details = await worker.status(runId)
       if (!observed(details, a)) return false
-      const completion = terminalFailure(a, details) ?? report ?? (a.operatorStopped ? stopped(runId)
-        : Array.isArray(details.results) ? parseReport(a, details) : undefined)
+      const completion = terminalFailure(a, details) ?? report ??
+        (a.operatorStopped ? stopped(runId) : parseStatusReport(a, details))
       // A process event can precede the completion envelope; don't infer a
       // verdict from the terminal proof alone. Resume can retire an orphan.
       return !!completion && settleProven(a.requestId, { ...completion, terminal: 'observed' }, details)

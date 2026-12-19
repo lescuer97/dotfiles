@@ -140,7 +140,7 @@ export function observed(details: Record<string, unknown>, a: Attempt) {
 }
 
 export function orphanReport(a: Attempt, status: Record<string, unknown>): Report {
-  const parsed = Array.isArray(status.results) ? parseReport(a, status) : undefined
+  const parsed = parseStatusReport(a, status)
   if (parsed) return parsed
   const complete = status.state === 'complete' && status.success !== false &&
     (status.agent === undefined || status.agent === a.agent) &&
@@ -148,6 +148,11 @@ export function orphanReport(a: Attempt, status: Record<string, unknown>): Repor
   return { runId: a.runId!, success: false,
     summary: complete ? 'Observed completed runner, but its JSON report was missing' : 'Runner exited without an attributable specialist report.',
     ...(complete && { reportIssue: true }) }
+}
+
+// Targeted status can include an empty results array before the completion envelope arrives.
+export function parseStatusReport(a: Attempt, status: Record<string, unknown>): Report | undefined {
+  if (Array.isArray(status.results) && status.results.length > 0) return parseReport(a, status)
 }
 
 // Reports can arrive before the terminal status. A cached positive report

@@ -102,6 +102,31 @@ test('resume replays a proven early report through worker settlement exactly onc
   ])
 })
 
+test('resume treats a completed orphan with empty status results as a missing report', async t => {
+  const { directory, source, plan } = await boundTestPlan(t,
+    '## WP1 — Search\n- [ ] T1 — Save filters\n  - Done when: Filters persist\n', { detached: true, stateDirectory: 'state' })
+  const trial = trialBus()
+  const controller = trialController(trial.bus, directory, source)
+  await controller.provision('WP1', plan.head)
+  await controller.start()
+  trial.observed = true
+  const [worker] = trial.calls
+  assert.equal(await controller.native(worker.runId, nativeReport(worker, { implemented: true, summary: 'ready' })), true)
+  const [, debug] = trial.calls
+  trial.statusMetadata = { mode: 'single', results: [], state: 'complete' }
+
+  const reopened = trialController(trial.bus, directory, source)
+  await reopened.resume()
+  const { attempts, retries } = await reopened.inspect()
+  const retired = retries.flatMap(r => r.retired).find(a => a.runId === debug.runId)
+  assert.equal(retired?.reportIssue, true)
+  assert.match(retired?.evidence ?? '', /JSON report was missing/)
+  assert.ok(!attempts.some(a => a.state === 'verified'))
+  assert.deepEqual(trial.calls.map(c => c.agent), ['worker', 'debug', 'debug'])
+  assert.notEqual(trial.calls[2].runId, debug.runId)
+  assert.match(trial.calls[2].task, /Acceptance: Filters persist/)
+})
+
 test('native events triage a proven debug setup blocker once, then verify the unchanged check', async t => {
   const { run, attach, trial, receipts, report, directory, debug } = await checkExport(t)
   assert.equal(debug.agent, 'debug')

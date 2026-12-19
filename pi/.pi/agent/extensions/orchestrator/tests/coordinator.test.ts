@@ -55,6 +55,25 @@ test('malformed worker and Debug reports preserve edits and retry the exact inde
   assert.deepEqual(state.milestones, [])
 })
 
+test('terminal status with no results waits for the real completion exactly once', async t => {
+  const { run, trial, report, receipts, startObserved } = await actionFixture(t, 1, one)
+  const worker = await startObserved()
+  trial.statusMetadata = { mode: 'single', results: [] }
+  assert.equal(await run.worker.native(worker.runId), false)
+  assert.equal((await run.execution.inspect()).attempts[0].state, 'running')
+  assert.equal(trial.calls.length, 1)
+
+  const summary = 'Export implementation is ready for independent verification'
+  const event = report(worker, { implemented: true, summary })
+  assert.equal(await run.worker.native(worker.runId, event), true)
+  assert.equal(await run.worker.native(worker.runId, event), false)
+  const [attempt] = (await run.execution.inspect()).attempts
+  assert.equal(attempt.state, 'implemented')
+  assert.equal(attempt.evidence, summary)
+  assert.deepEqual(trial.calls.map(c => c.agent), ['worker', 'debug'])
+  assert.equal(receipts.filter(r => r.action === 'worker.settle').length, 1)
+})
+
 test('a later exact native rejection cannot be overridden by cached positive evidence', async t => {
   const { run, trial, finish, report, startObserved } = await actionFixture(t, 1, one)
   await finish(await startObserved(), { implemented: true, summary: 'ready for an independent check' })
@@ -63,7 +82,7 @@ test('a later exact native rejection cannot be overridden by cached positive evi
   assert.equal(await run.worker.native(debug.runId, report(debug, passed)), false)
   assert.equal((await run.execution.inspect()).attempts.at(-1)?.report?.success, true)
   trial.observed = true
-  trial.statusMetadata = { state: 'complete', acceptance: { status: 'rejected' } }
+  trial.statusMetadata = { mode: 'single', results: [], state: 'complete', acceptance: { status: 'rejected' } }
   assert.equal(await run.worker.native(debug.runId), true)
   const state = await run.execution.inspect()
   assert.equal(state.attempts.at(-1)?.state, 'blocked')
