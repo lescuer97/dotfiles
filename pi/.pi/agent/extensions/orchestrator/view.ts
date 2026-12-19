@@ -49,6 +49,7 @@ export function planRows(plan: ReturnType<typeof reviewPlan>, state: Awaited<Ret
       id, label: icon + ' ' + id + ' ' + pkg.title, tone: milestone ? 'good' : attention ? 'warn' : live ? 'accent' : undefined,
       details: [status, pkg.tasks.filter(t => verified(t.id)).length + '/' + pkg.tasks.length + ' verified',
         tree?.branch, tree?.cwd, milestone?.tip, review && 'Review round ' + review.round, review?.digest, review?.issue,
+        ...state.corrections.flatMap(c => c.packageId === id && c.previousWorkspace ? ['Previous checkout retained · ' + c.previousWorkspace.cwd] : []),
         ...attempts.filter(a => a.stage).flatMap(evidence), '', pkg.context].filter((v): v is string => v !== undefined),
     })
     for (const task of pkg.tasks) {
@@ -72,6 +73,8 @@ export function planRows(plan: ReturnType<typeof reviewPlan>, state: Awaited<Ret
     if (milestone) continue
     if (!tree) continue
     if (canOpenNeovim) control('Open Neovim', 'nvim ' + id, tree.cwd + '\nNeovim on the left, Lazygit on the right.', 1)
+    if (!live) control('Recreate worktree', 'recreate ' + id,
+      'Use a fresh branch and checkout at the pinned base. Preserve the old receipt and checkout; inspect the transfer before confirming.', 1)
     if (!state.documentApi?.[id] && !review?.drafted && !review?.noChange)
       control('Include API docs', 'review-docs ' + id, 'Include API documentation in this package’s review when that stage has not passed; otherwise use Review with API docs for a fresh round.', 1)
     if (complete && !live && !state.paused && (review?.round ?? 0) < 3 && (!review?.reworking || review.stale)) {

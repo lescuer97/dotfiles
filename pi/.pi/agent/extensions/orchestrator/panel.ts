@@ -349,6 +349,10 @@ export async function perform(ctx: Context, run: Run, action: string): Promise<v
     return run.execution.edit(mode, id)
   if (mode === 'start' || mode === 'resume' || mode === 'pause') return run.execution[mode]()
   if (mode === 'milestone') return run.execution.integrate(id, flag === 'clean')
+  if (mode === 'recreate') {
+    ctx.ui.notify(clean(await run.workspace.recreate(id)))
+    return
+  }
   if (mode === 'review-docs') return run.review.includeApiDocs(id)
   if (mode === 'review') return run.review.start(id, flag === 'docs')
   throw Error('Unknown dashboard action')

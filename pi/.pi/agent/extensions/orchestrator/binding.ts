@@ -67,7 +67,7 @@ export type Milestone = {
 
 type History = {
   corrections: { packageId: string; task: string; human: boolean; instruction: string; retired: Attempt[]; rounds: Round[]; restart?: boolean;
-    chat?: boolean }[]
+    chat?: boolean; previousWorkspace?: Workspace }[]
   retries: { task: string; retired: Attempt[] }[]
 }
 

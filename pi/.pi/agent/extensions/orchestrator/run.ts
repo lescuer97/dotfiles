@@ -67,7 +67,7 @@ export async function open(
           try { checkWorkspace(plan.cwd, existing) }
           catch {
             ready.delete(existing.cwd)
-            notify(`${pkg.id} checkout unavailable. Inspect it; other packages can continue.`, 'error')
+            notify(`${pkg.id} checkout unavailable. Inspect or explicitly recreate it; other packages can continue.`, 'error')
             continue
           }
           throw error
@@ -184,6 +184,33 @@ export async function open(
     checkTarget: controller.assertTarget,
     evidence: controller.inspectWorkspace,
     repairPreview: controller.repairPreview,
+    async recreate(id: string, guard?: Guard): Promise<string> {
+      requireOperator()
+      const preview = await workspace.recreatePreview(id, guard)
+      const effect = preview.missing
+        ? 'The recorded directory is missing. A fresh checkout will start from the pinned base; no missing local files can be recovered.'
+        : 'Copy the supported tracked and untracked changes listed below. Ignored files stay in the original checkout and are not copied.'
+      if (!await confirm(`Recreate the worktree for ${id}?`, [
+        effect, `Original: ${preview.tree.cwd}`, `Pinned base: ${preview.tree.base}`,
+        'Use a new branch and directory. Keep the original branch, admin data and receipt. Archive old verification and review.',
+        ...preview.paths,
+      ].join('\n'))) return `${id} · Worktree recreation declined.`
+      requireOperator()
+      const tree = await controller.recreatePackage(id, preview.token, requireOperator)
+      ready.delete(preview.tree.cwd)
+      changed()
+      try {
+        const status = await controller.prepareRecreated(tree, () => workspace.install(tree.cwd, 'worker', false, 'background'),
+          () => ready.add(tree.cwd))
+        changed()
+        return `${id} · Recreated at ${tree.cwd}. ` + (status === 'setup' ? 'Review workspace setup before continuing.'
+          : status === 'paused' ? 'Choose Resume for fresh checks.' : 'Fresh checks queued.')
+      } catch (error) {
+        notify(String(error), 'error')
+        return `${id} · Recreated at ${tree.cwd}. Setup did not finish; inspect the error and choose Resume.`
+      }
+    },
+    recreatePreview: controller.recreatePreview,
     integration: () => ensureIntegration(directory, source),
     provision: controller.provision,
     repair: controller.repair,
@@ -467,6 +494,7 @@ export async function open(
             return await review.fix(target.packageId, fix.description, fix.evidence, target)
               ? `${label} · Owned-file repair applied. Independent verification queued.` : `${label} · Repair declined.`
           }
+          case 'recreate_worktree': return workspace.recreate(target.packageId, target)
           case 'revise':
             await workspace.checkTarget(target)
             requireOperator()

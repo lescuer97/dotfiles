@@ -15,7 +15,7 @@ const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(valu
 const outsideGrant = /\b(?:sudo|chmod|chown|git\s+(?:push|clean|commit(?:-tree)?|merge|rebase|update-ref|reset\s+--hard|worktree\s+(?:prune|remove))|rm\s+-[a-z]*r[a-z]*f|(?:grant|elevate)\s+(?:new\s+)?(?:access|permissions?))\b/i
 const weakensCheck = /\b(?:skip|weaken|omit|waive)\s+(?:the\s+)?(?:original|required|approved)\s+check\b/i
 
-export type Kind = 'steer' | 'stop' | 'retry' | 'reverify' | 'acquire' | 'exception' | 'rework' | 'restart' | 'repair' | 'revise'
+export type Kind = 'steer' | 'stop' | 'retry' | 'reverify' | 'acquire' | 'exception' | 'rework' | 'restart' | 'recreate_worktree' | 'repair' | 'revise'
 export type Guard = { packageId: string; requestId?: string; stamp: string }
 type Selection = { kind: Kind; target: Guard; task?: string; stage?: Attempt['stage']; agent?: Attempt['agent']; runId?: string; check?: string; reviewToken?: string }
 export type Turn = { message: string; scope?: string }
@@ -47,6 +47,12 @@ function stateStamp(run: Run, plan: ReturnType<typeof reviewPlan>, packageId: st
     run.milestones.find(m => m.packageId === packageId),
     run.attempts.filter(a => a.packageId === packageId),
     run.rounds.findLast(r => r.packageId === packageId)])
+}
+
+export function checkRecreateGuard(run: Run, source: Source, guard: Guard) {
+  const plan = reviewPlan(source)
+  if (guard.requestId || stateStamp(run, plan, guard.packageId, 'recreate') !== guard.stamp)
+    throw Error(`${guard.packageId} changed. Ask again before recreating the worktree.`)
 }
 
 export function guardFor(run: Run, plan: ReturnType<typeof reviewPlan>, packageId: string, requestId: string): Guard {
@@ -212,6 +218,10 @@ export function actionContext(run: Run, source: Source, turn: Turn, owner: boole
     }
   }
   const actions: Selection[] = []
+  if (owner && quoteFree && !outsideGrant.test(quoteFree) && current && !conflict && tree && scoped &&
+      idle && !tasks.length && !request && !run.milestones.some(m => m.packageId === packageId))
+    actions.push({ kind: 'recreate_worktree', target: { packageId: tree.packageId,
+      stamp: stateStamp(run, plan, tree.packageId, 'recreate') } })
   if (owner && quoteFree && !outsideGrant.test(quoteFree) && stamp && tree && !conflict) {
     const target = { packageId: tree.packageId, requestId: attempt?.requestId, stamp }
     const identity = { target, task: attempt?.stage ?? attempt?.task, stage: attempt?.stage, runId: attempt?.runId,

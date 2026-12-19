@@ -2,7 +2,7 @@ import { misplaced, repair as applyRepair } from './repair.ts'
 import { SetupRequired } from './environment.ts'
 import { stopRunner } from './cancel.ts'
 import { finishResolution, verifyDependencies } from './dependencies.ts'
-import { actionContext, automaticDecision, checkGuard, guardFor, inspectWorkspace, installedInput, recoveryBudget, safeGuidance, sensitivePath, type AutomaticDecision, type Guard, type LockedInput, type RecoveryMode, type Turn } from './actions.ts'
+import { actionContext, automaticDecision, checkGuard, checkRecreateGuard, guardFor, inspectWorkspace, installedInput, recoveryBudget, safeGuidance, sensitivePath, type AutomaticDecision, type Guard, type LockedInput, type RecoveryMode, type Turn } from './actions.ts'
 import { serialQueue, type Pool } from './pool.ts'
 import { randomUUID } from 'node:crypto'
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
@@ -19,6 +19,7 @@ import { queueRework, recordCorrection, reworkTarget, reviewText } from './rewor
 import { createHash } from 'node:crypto'
 import { lstatSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
+import { recreateCheckout, recreation, verifyRecreated } from './recreate.ts'
 
 async function session<T>(directory: string, fn: (run: Run) => T | Promise<T>) {
   return withCoordinator(directory, createRegistry(), async harness => {
@@ -1090,6 +1091,80 @@ export function executionController(bus: ParentBus, directory: string, source: S
       })
       if (!paused) await dispatch()
       return paused
+    }),
+    recreatePreview: (id: string, guard?: Guard) => enqueue(() => session(directory, run => {
+      if (guard) {
+        if (guard.packageId !== id) throw Error('Different recreation target')
+        checkRecreateGuard(run, source, guard)
+      }
+      const { token, missing, tree, edits } = recreation(directory, reviewPlan(source), run, id)
+      return { token, missing, tree, paths: edits.map(e => e.path) }
+    })),
+    recreatePackage: (id: string, token: string, authorize: () => void) => enqueue(async () => {
+      const plan = reviewPlan(source)
+      function current(run: Run) {
+        bus.signal?.throwIfAborted()
+        if (!authorize || hooks?.available?.() === false) throw Error('Human worktree recreation approval required')
+        authorize()
+        if (reviewPlan(source).fingerprint !== plan.fingerprint) throw Error('Approved plan changed')
+        const state = recreation(directory, plan, run, id)
+        if (token !== state.token) throw Error('Worktree or package evidence changed; review and confirm again')
+        return state
+      }
+      const before = await session(directory, current)
+      authorize()
+      const tree = recreateCheckout(plan, before)
+      try {
+        await session(directory, run => {
+          current(run)
+          verifyRecreated(plan, tree, before)
+          const tasks = plan.packages.find(p => p.id === id)!.tasks
+          const checkAgain = before.missing ? [] : tasks.filter(t => {
+            const previous = run.attempts.findLast(a => a.packageId === id && !a.stage && a.task === t.id)
+            return previous?.check === t.doneWhen && ['verified', 'implemented', 'needs-check'].includes(previous.state)
+          })
+          recordCorrection(run, { packageId: id, task: id, human: true, restart: true, previousWorkspace: before.tree,
+            instruction: 'Operator confirmed worktree recreation. Prior checks and reviews belong to the old checkout.' },
+            a => a.packageId === id)
+          const receipt = run.corrections.at(-1)!
+          const retries = JSON.parse(JSON.stringify(run.retries)) as Run['retries']
+          receipt.retired.push(...retries.flatMap(r => r.retired.filter(a => a.packageId === id)))
+          run.retries = retries.flatMap(r => {
+            const remaining = r.retired.filter(a => a.packageId !== id)
+            return remaining.length ? [{ task: r.task, retired: remaining }] : []
+          })
+          delete run.expansions[id]
+          run.rounds = run.rounds.filter(r => r.packageId !== id)
+          run.workspaces = run.workspaces.map(w => w.packageId === id ? tree : w)
+          for (const task of checkAgain) run.attempts.push({ requestId: randomUUID(), packageId: id, task: task.id,
+            check: task.doneWhen, agent: 'worker', state: 'needs-check', evidence: 'Independently verify copied work in the new checkout.' })
+        })
+      } catch (error) {
+        throw Error(`${String(error)}. Original receipt retained; inspect the unadopted checkout at ${tree.cwd}.`)
+      }
+      return tree
+    }),
+    prepareRecreated: (tree: Workspace, setup: () => Promise<void>, markReady: () => void) => enqueue(async () => {
+      await session(directory, run => {
+        const current = run.workspaces.find(w => w.packageId === tree.packageId)
+        if (hooks?.available?.() === false || !current || current.cwd !== tree.cwd || current.pendingSetup ||
+            reviewPlan(source).fingerprint !== run.approval?.fingerprint || checkWorkspace(source.cwd, current) !== tree.base)
+          throw Error('Replacement checkout or approval changed before setup')
+      })
+      try { await setup() }
+      catch (error) {
+        if (!(error instanceof SetupRequired)) throw error
+        await session(directory, run => {
+          const current = run.workspaces.find(w => w.packageId === tree.packageId && w.cwd === tree.cwd)
+          if (!current) throw Error('Replacement checkout changed')
+          current.pendingSetup = error.token
+        })
+        return 'setup' as const
+      }
+      markReady()
+      if ((await inspectExecution(directory)).paused) return 'paused' as const
+      await dispatch().catch(error => hooks?.failed?.(error))
+      return 'ready' as const
     }),
     rework: (packageId: string, token: string, instruction: string, guard?: Guard) => enqueue(async () => {
       const paused = await session(directory, run => {
