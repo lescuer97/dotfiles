@@ -5,15 +5,6 @@ import { retire, type Attempt, type Run, type Workspace } from './binding.ts'
 import type { Completion } from './scheduler.ts'
 import { checkWorkspace } from './worktrees.ts'
 
-// Only direct operator requests authorize the separate resolver. Never infer it
-// from a specialist report, previous chat, or a model-generated command.
-export function requestsDependencies(message: string) {
-  const text = message.trim()
-  return /^(?:please\s+|i want you to\s+|go ahead and\s+)*(?:install|fetch|download|acquire|resolve|fix|unblock)\b/i.test(text) &&
-    /\b(deps|dependenc(?:y|ies)|packages?|libraries|fixtures?|missing inputs?)\b/i.test(text) &&
-    !/\?|\b(?:don't|not|never|unless|without|instead|if)\b/i.test(text)
-}
-
 // This local action only verifies detached inputs. It never acquires the scheduler queue.
 export async function verifyDependencies(project: string, tree: Workspace, check: string, result: Completion) {
   try {

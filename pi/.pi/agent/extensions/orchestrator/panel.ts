@@ -1,5 +1,4 @@
 import { editChat, type Sidebar } from './dashboard.ts'
-import { requestsDependencies } from './dependencies.ts'
 import { canOpenNeovim } from './tmux.ts'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -7,10 +6,8 @@ import { board, type Row } from './board.ts'
 import { setupPreview } from './environment.ts'
 import { attention } from './attention.ts'
 import { misplaced } from './repair.ts'
-import { integration } from './integration.ts'
-import { checkWorkspace } from './worktrees.ts'
 import { planRows } from './view.ts'
-import { history, ask, record } from './chat.ts'
+import { history } from './chat.ts'
 import { clean, type Context } from './host.ts'
 import { active, permissionBlock, canSkip } from './binding.ts'
 import type { open } from './run.ts'
@@ -144,99 +141,6 @@ export function rowsFor({ plan, directory, started, state, capacity }: RunPrevie
   return rows
 }
 
-export async function messageRun(run: Pick<Run, 'execution' | 'worker' | 'blocker' | 'directory' | 'plan'>,
-  message: string, id?: string, ctx?: Context, skills: import('./chat-skills.ts').ChatSkill[] = []): Promise<string> {
-  const state = await run.execution.inspect()
-  const acquire = !!ctx && requestsDependencies(message)
-  const packages: string[] = message.toUpperCase().match(/\bWP[1-9]\d*\b/g) ?? []
-  const candidates = state.attempts.filter(a => permissionBlock(a) && (!packages.length || packages.includes(a.packageId)))
-  if (!id && acquire && candidates.length !== 1) {
-    const answer = 'Open the specific permission blocker under Needs Attention and use Ask orchestrator there.'
-    record(run.directory, 'You', message)
-    record(run.directory, 'Orchestrator', answer)
-    return answer
-  }
-  const target = id ? candidates.find(a => a.requestId === id) : acquire ? candidates[0] : undefined
-  if (id && !target) throw Error('Blocker changed. Refresh the sidebar.')
-  const tree = target && state.workspaces.find(w => w.packageId === target.packageId)
-  if (target && !tree) throw Error('Missing package checkout')
-  if (tree) checkWorkspace(run.plan.cwd, tree)
-  const running = state.attempts.filter(a => a.runId && a.state === 'running')
-  return ask(
-    run.directory,
-    tree?.cwd ?? integration(run.directory, run.plan)?.cwd ?? run.plan.cwd,
-    {
-      plan: run.plan.packages,
-      attempts: state.attempts.filter(a => !target || a.packageId === target.packageId)
-        .map(({ packageId, task, agent, stage, runId, state, evidence, need }) => ({ packageId, task, agent, stage, runId, state, evidence, need })),
-      projectFiles: tree && ['package-lock.json','pnpm-lock.yaml','yarn.lock','bun.lock','uv.lock','Cargo.lock','go.mod']
-        .filter(name => existsSync(join(tree.cwd, name))),
-      reviews: state.reviews,
-      milestones: state.milestones?.map(({ noChange, ...m }) => ({ ...m, ...(noChange && { verifiedBase: noChange.base }) })),
-      paused: state.paused,
-    },
-    message,
-    ctx && target && tree ? {
-      acquire, task: target.task, agent: target.agent,
-      async apply(decision, explanation) {
-        let retainException = false
-        if (target.agent !== 'debug' && 'instructions' in decision && message.trimStart().startsWith('/skill:') &&
-            !await ctx.ui.confirm('Retry ' + target.task + ' with this guidance?', clean(decision.instructions)))
-          return 'The task remains blocked.'
-        if (target.agent === 'debug' && 'instructions' in decision) {
-          const details = [target.check, '', decision.instructions, '',
-            'Keeping an exception changes verification scope for this task, including regression checks and review. It grants no permissions. Revise the task to reset it.']
-          const chosen = await show(ctx, [
-            { id: 'back', action: 'back', label: 'Leave blocked', details },
-            { id: 'once', action: 'once', label: 'Retry once · ' + target.task, details },
-            { id: 'retain', action: 'retain', label: 'Approve verification exception · ' + target.task, details },
-          ], {})
-          if (chosen !== 'once' && chosen !== 'retain') return 'The task remains blocked.'
-          retainException = chosen === 'retain'
-        }
-        if ('command' in decision) {
-          const details = [explanation, '', clean(tree.cwd), '', decision.command,
-            '', 'Runs once with local shell permissions, then retries ' + target.agent + '.']
-          const chosen = await show(ctx, [
-            { id: 'back', action: 'back', label: 'Leave blocked', details },
-            { id: 'run', action: 'run', label: 'Run & retry · ' + target.task, details },
-          ], {})
-          if (chosen !== 'run') return 'No command run. The task remains blocked.'
-        }
-        if (!ctx.isProjectTrusted()) throw Error('A trusted project is required.')
-        const paused = await run.blocker.resolve(target.requestId, decision, retainException)
-        if ('dependencies' in decision) {
-          const status = paused ? 'Queued dependency resolver. Choose Resume.' : 'Dependency resolver requested.'
-          return status + ' ' + target.packageId + ' · ' + target.task + ' · ' + tree.cwd +
-            '\nAfter verification the coordinator retries ' + target.agent + ' automatically.'
-        }
-        const result = retainException ? 'Verification exception saved.' : 'command' in decision ? 'Command succeeded.' : 'Guidance queued.'
-        if (paused) return result + ' Plan paused. Choose Resume to retry ' + target.agent + '.'
-        return result + ' ' + target.agent + ' retry requested for ' + target.task + '.'
-      },
-    } : undefined,
-    ctx && !target && running.length ? async signals => {
-      const proposals = signals.map(({ runId, message, stop }) => {
-        const a = running.find(a => a.runId === runId)
-        if (!a) throw Error('Unknown specialist in proposal')
-        return [stop ? 'STOP runner and its tools' : 'Guide', a.packageId, a.stage ?? a.task, a.agent, runId, message].join(' · ')
-      })
-      const title = signals.some(s => s.stop) ? 'Stop marked runners and their tools? Partial edits remain.' : 'Send guidance to running specialists?'
-      if (!await ctx.ui.confirm(title, clean(proposals.join('\n\n'))))
-        return 'No guidance sent.'
-      const receipts: string[] = []
-      for (const { runId, message, stop } of signals) {
-        if (!ctx.isProjectTrusted()) throw Error('Project trust changed')
-        const result = await (stop ? run.worker.stop(runId).then(() => 'Runner exit verified')
-          : run.worker.steer(runId, message)).catch(e => String(e))
-        receipts.push(runId + ' · ' + result)
-      }
-      return receipts.join('\n')
-    } : undefined,
-    skills,
-  )
-}
-
 async function resolveBlock(ctx: Context, run: Run, id: string) {
   const { execution, review, plan, source, directory } = run
   const state = await execution.inspect()
@@ -248,7 +152,7 @@ async function resolveBlock(ctx: Context, run: Run, id: string) {
   const rows: Row[] = [{ id: 'findings', label: id + ' · Findings', details: finding.details }]
   const permissions = state.attempts.filter(a => a.packageId === id && permissionBlock(a))
   const target = !pending && permissions.length === 1 ? permissions[0] : undefined
-  rows.push({ id: 'chat', label: 'Ask orchestrator', action: target ? 'chat ' + target.requestId : 'chat',
+  rows.push({ id: 'chat', label: 'Ask orchestrator', action: 'chat ' + id,
     details: target ? ['Ask to install missing dependencies to dispatch the resolver here. It can use the network and local shell. Verified inputs trigger a ' + target.agent + ' retry.', ...finding.details] : finding.details })
   if (fix)
     rows.push({
@@ -338,7 +242,7 @@ async function resolveBlock(ctx: Context, run: Run, id: string) {
   if (action === 'scope') {
     await review.scope(id, 'Check whether the reported defect requires additional files within the existing objective.')
   } else if (action === 'fix' && fix) {
-    await review.fix(id, fix.description, fix.evidence)
+    if (!await review.fix(id, fix.description, fix.evidence)) return
   } else if (action === 'guide') {
     const text = await ctx.ui.editor('Correction for ' + id + ' · Existing scope only')
     if (!text?.trim()) return
@@ -355,7 +259,7 @@ const drafts = new WeakMap<Context, Map<string, Run['draft']>>()
 export async function conversationPane(ctx: Context, directory: string, action: string,
   send: (text: string) => Promise<string | false>, run?: Run) {
   const [mode, id] = action.split(' ')
-  const title = id && (mode === 'steer' ? 'Guide ' : mode === 'changes' ? 'Request changes · ' : 'Permission blocker · ') + id
+  const title = id && (mode === 'steer' ? 'Guide ' : mode === 'changes' ? 'Request changes · ' : 'Ask orchestrator · ') + id
   let draft = action === 'chat' || mode === 'changes' ? run?.draft : undefined
   if (!draft) {
     const key = directory + ':' + action
@@ -373,11 +277,6 @@ export async function conversationPane(ctx: Context, directory: string, action: 
     try { sent = await send(text) !== false }
     finally { if (!sent) draft.text = text + (draft.text ? '\n\n' + draft.text : '') }
     if (!sent) return
-    if (run && mode === 'chat' && id) {
-      const { attempts } = await run.execution.inspect()
-      if (!attempts.some(a => a.requestId === id && permissionBlock(a) && !a.resolveInputs))
-        return perform(ctx, run, 'chat')
-    }
   }
 }
 

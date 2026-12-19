@@ -200,6 +200,11 @@ test('denied acquisition leaves specific attention and does not hold a separate 
   const finding = attention(directory, 'Plan', run.plan, state).find(r => r.action === 'resolve WP2')!
   assert.match(finding.details.join('\n'), /T4 · debug.*acquisition denied.*\nRecovery deferred/s)
   assert.match(history(directory).join('\n'), /WP2 · T4 · debug · deferred/)
+  reply({ answer: 'The exact export check could not load its dependency.' })
+  const before = trial.methods.length
+  assert.match(String(await run.chat.send('Why is WP2 blocked?', 'WP2')), /could not load/)
+  assert.match(evidence().context.attempts.at(-1).evidence, /acquisition denied/)
+  assert.equal(trial.methods.length, before)
 })
 
 test('transient retries and compatible corrections share one durable recovery budget', async t => {

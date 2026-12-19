@@ -29,12 +29,14 @@ Preserve insertion order.
   writeFileSync(join(cwd, source.path), markdown)
   const directory = join(temp, 'run')
   const input = join(temp, 'input')
+  const routingInput = join(temp, 'routing-input')
   const mockReply = join(temp, 'reply')
+  const routingReply = join(temp, 'routing-reply')
   const args = join(temp, 'args')
   const oldPath = process.env.PATH
   t.after(() => { process.env.PATH = oldPath })
   process.env.PATH = temp + ':' + oldPath
-  writeFileSync(join(temp, 'pi'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${args}'\ncat > '${input}'\ncat '${mockReply}'\n`, { mode: 0o700 })
+  writeFileSync(join(temp, 'pi'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${args}'\ncat > '${input}'\nif grep -q '"classify":"intent"' '${input}'; then\n  echo '{"ordered":true}'\nelif grep -q '"context":' '${input}'; then\n  cp '${input}' '${routingInput}'\n  cat '${routingReply}'\nelse\n  cat '${mockReply}'\nfi\n`, { mode: 0o700 })
   const reply = (packageId = 'WP1') => writeFileSync(mockReply, JSON.stringify({
     answer: 'The current patch reverses saved filters.',
     correction: { packageId, instruction: 'Keep saved filters in insertion order.' },
@@ -135,8 +137,20 @@ Preserve insertion order.
     assert.match(String(await run.chat.send('Why is the order reversed?', undefined, false, 'WP1')), /currently reverses/)
     assert.equal((await run.execution.inspect()).corrections.length, 0)
     reply()
+    writeFileSync(file, 'stale snapshot\n')
+    writeFileSync(routingReply, '{"answer":"The review snapshot is no longer current."}')
+    assert.match(String(await run.chat.send('Why is WP1 blocked?')), /snapshot is no longer current/)
+    assert.equal(JSON.parse(readFileSync(routingInput, 'utf8')).context.review, undefined)
+    writeFileSync(file, reversed)
+    writeFileSync(routingReply, JSON.stringify({ answer: 'The current review can be corrected.',
+      action: { kind: 'rework', packageId: 'WP1', order: 'Keep saved filters in insertion order in WP1.' } }))
+    const plain = () => run.chat.send('Keep saved filters in insertion order in WP1.')
+    decide = () => false
+    assert.equal(await plain(), false)
+    assert.equal((await run.execution.inspect()).corrections.length, 0)
+    decide = () => true
     const before = calls.length
-    assert.match(String(await run.chat.send('/changes WP1 Keep saved filters in insertion order.')), /queued for automatic/)
+    assert.match(String(await plain()), /queued for automatic/)
     const worker = latest()
     assert.equal(calls.length, before + 1)
     assert.equal(worker.agent, 'worker')

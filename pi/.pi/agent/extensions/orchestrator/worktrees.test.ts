@@ -13,10 +13,8 @@ import { accepted, publishingRows, verifyMerges } from './pull-requests.ts'
 import { finishLocal } from './cleanup.ts'
 import { mergeGate } from './merge-gate.ts'
 import { Pool } from './pool.ts'
-import { messageRun, type Run } from './panel.ts'
 import type { Context } from './host.ts'
-import { createBroker, services, type Receipt } from './broker.ts'
-import { verifyDependencies } from './dependencies.ts'
+import { actionFixture } from './actions-fixture.ts'
 import { trialBus } from './trial-bus.ts'
 import { exerciseReview } from './review-trial.ts'
 
@@ -347,86 +345,68 @@ test('checks run on dirty state or under an exception cannot authorize a clean r
 })
 
 async function blockedWorker(t: TestContext) {
-  const { directory, source, open } = await fixture(t)
-  const tree = await open('WP1')
-  const trial = trialBus()
-  const controller = executionController(trial.bus, directory, source)
-  const run = { execution: controller, blocker: { resolve: controller.steerBlocked }, plan: reviewPlan(source), directory } as unknown as Run
-  const denied = { terminal: 'observed' as const, success: false, summary: 'touch from-report', category: 'permission' as const, need: 'network' as const }
-  const [worker] = await controller.start()
-  assert.deepEqual(await controller.completed({ ...denied, runId: worker }), [])
-  const request = (await controller.inspect()).attempts[0].requestId
-  return { tree, trial, run, controller, denied, request }
+  const f = await actionFixture(t, 1, '## WP1 — Filters\n- [ ] T1 — Save filters\n  - Done when: Filters persist\n')
+  const { run, trial, finish } = f
+  await run.execution.start()
+  trial.observed = true
+  const denied = { category: 'permission', need: 'network' }
+  await finish(trial.calls[0], { ...denied, implemented: false, summary: 'Required inputs unavailable' })
+  const state = await run.execution.inspect()
+  return { ...f, tree: state.workspaces[0], denied, request: state.attempts[0].requestId }
 }
 
-test('permission blockers require one operator action in the exact checkout and retry the same role', async t => {
-  const { tree, trial, run, controller: c, denied, request } = await blockedWorker(t)
-  const { directory } = run
-  const old = process.env.PATH
-  t.after(() => { process.env.PATH = old })
-  process.env.PATH = directory + ':' + old
-  const ask = (id: string, reply: object, action = 'back') => {
-    writeFileSync(join(directory, 'pi'), '#!/bin/sh\ncat > /dev/null\npwd > chat-location\necho \'' + JSON.stringify(reply) + '\'\n', { mode: 0o700 })
-    const ctx = { isProjectTrusted: () => true, ui: { custom: async () => ({ action }) } } as unknown as Context
-    return messageRun(run, 'Help', id, ctx)
-  }
-  assert.equal(await ask(request, {answer: 'Missing cache'}), 'Missing cache')
+test('permission chat rejects shell proposals, retries existing work, and gates verification exceptions', async t => {
+  const { tree, trial, run, control, finish, denied, reply, evidence } = await blockedWorker(t)
+  const ask = (text: string) => run.chat.send(text, 'WP1')
+  reply({ answer: 'Missing cache' })
+  assert.equal(await ask('Why is WP1 blocked?'), 'Missing cache')
   assert.equal(trial.calls.length, 1)
-  await assert.rejects(ask(request, { answer: 'bad', command: 'false', instructions: 'retry' }), /Invalid orchestrator action/)
-  await ask(request, { answer: 'Retry', instructions: 'Use cached inputs; touch from-message' })
-  assert.equal(readFileSync(join(tree.cwd, 'chat-location'), 'utf8').trim(), tree.cwd)
-  const retry = trial.calls.at(-1)!.runId
+  reply({ answer: 'Bad', command: 'touch from-model' })
+  await assert.rejects(ask('Fix WP1'), /out-of-scope/)
+  assert.equal(existsSync(join(tree.cwd, 'from-model')), false)
+  reply({ answer: 'Retry', offered: { kind: 'retry', instructions: 'Use cached inputs' } })
+  assert.match(String(await ask('Fix WP1')), /worker retry queued/)
+  assert.equal(evidence().context.workspace.cwd, tree.cwd)
+  const retry = trial.calls.at(-1)!
   assert.match(trial.calls.at(-1)!.task, /Use cached inputs/)
-  const [debug] = await c.completed({ terminal: 'observed', success: true, summary: 'implemented', runId: retry })
-  assert.doesNotMatch(trial.calls.at(-1)!.task, /Use cached inputs/)
-  assert.deepEqual(await c.completed({ ...denied, runId: debug }), [])
-  const blocker = (await c.inspect()).attempts.at(-1)!
-  const act = (command: string) => c.steerBlocked(blocker.requestId, { command })
-  await assert.rejects(act('exit 7'), /failed \(7\)/)
-  assert.equal((await c.inspect()).attempts.at(-1)!.state, 'blocked')
-  const reply = { answer: 'Check inputs', command: 'test ! -f from-report && test ! -f from-message && pwd > result' }
-  assert.match(await ask(blocker.requestId, reply), /No command run/)
-  assert.equal((await c.inspect()).attempts.at(-1)!.state, 'blocked')
-  await c.pause()
-  assert.match(await ask(blocker.requestId, reply, 'run'), /Plan paused/)
-  assert.equal(readFileSync(join(tree.cwd, 'result'), 'utf8').trim(), tree.cwd)
-  await assert.rejects(act('exit 8'), /blocker changed/)
-  await c.resume()
+  await finish(retry, { implemented: true, summary: 'implemented' })
+  const denyAgain = () => finish(trial.calls.at(-1)!, { ...denied, passed: false, check: 'Filters persist', evidence: 'Network required' })
+  await denyAgain()
+  await run.execution.pause()
+  reply({ answer: 'Recheck the original requirement.', offered: { kind: 'reverify' } })
+  assert.match(String(await ask('Recheck the existing edits')), /independent verification queued.*Plan paused/)
+  assert.equal(trial.calls.length, 3)
+  await run.execution.resume()
   assert.equal(trial.calls.at(-1)!.agent, 'debug')
-  assert.match(trial.calls.at(-1)!.task, /orchestrator ran a worktree command/)
-  assert.doesNotMatch(trial.calls.at(-1)!.task, /pwd > result/)
-  const denyAgain = async () => {
-    assert.deepEqual(await c.completed({ ...denied, runId: trial.calls.at(-1)!.runId }), [])
-    return (await c.inspect()).attempts.at(-1)!.requestId
-  }
-  const id = await denyAgain()
-  const workaround = { answer: 'Offline', instructions: 'Exclude remote acquisition; verify local inputs' }
-  assert.match(await ask(id, workaround), /remains blocked/)
-  assert.match(await ask(id, workaround, 'once'), /Guidance queued/)
+  assert.match(trial.calls.at(-1)!.task, /Acceptance: Filters persist/)
+  await denyAgain()
+  reply({ answer: 'Offline', offered: { kind: 'exception', instructions: 'Exclude remote acquisition; verify local inputs' } })
+  const exception = () => ask('Exclude remote acquisition and verify local inputs')
+  assert.match(String(await exception()), /Declined/)
+  control.choice = 'Retry once (original check required)'
+  assert.match(String(await exception()), /Retry queued with original check/)
   assert.match(trial.calls.at(-1)!.task, /this retry only/)
-  assert.match(await ask(await denyAgain(), workaround, 'retain'), /Verification exception saved/)
+  await denyAgain()
+  control.choice = 'Approve verification exception'
+  assert.match(String(await exception()), /Verification exception saved/)
   assert.match(trial.calls.at(-1)!.task, /operator-approved verification exception/)
   assert.doesNotMatch(trial.calls.at(-1)!.task, /this retry only/)
 })
 
 test('operator-authorized dependency acquisition verifies artifacts before retrying only the blocked role', async t => {
-  const { tree, trial, run, controller, denied, request } = await blockedWorker(t)
-  const ctx = { isProjectTrusted: () => true } as Context
-  const ask = () => messageRun(run, 'Install the dependencies that are needed by the failed worker in the WP1', request, ctx)
-  await controller.pause()
-  assert.match(await ask(), /Queued dependency resolver/)
-  await assert.rejects(ask(), /blocker changed/)
+  const { tree, trial, run, denied, request, receipts, reply, finish, control } = await blockedWorker(t)
+  const ask = () => run.chat.send('Install the dependencies that are needed by the failed worker in WP1', 'WP1')
+  await run.execution.pause()
+  reply({ answer: 'Acquire the required inputs.', offered: { kind: 'acquire' } })
+  assert.match(String(await ask()), /Acquisition declined/)
+  control.confirm = true
+  assert.match(String(await ask()), /Dependency resolver queued.*Plan paused/)
+  reply({ answer: 'No eligible blocker.' })
+  assert.match(String(await ask()), /No eligible blocker/)
+  assert.match(String(await run.chat.send('Can you install dependencies for WP1?')), /No eligible blocker/)
+  assert.match(String(await run.chat.send('Install missing dependencies for WP2', 'WP1')), /Which single target/)
   assert.equal(trial.calls.length, 1)
-  await controller.resume()
-  trial.observed = true
-  const { broker } = createBroker('resolver', async () => tree.cwd)
-  t.after(() => broker.stop())
-  const register = services(broker, () => true)
-  controller.connectSettlement(register('worker', { settle: controller.settle, reconcile: controller.reconcile }),
-    register('dependencies', { verify: verifyDependencies }))
-  await broker.start()
-  const receipts: Receipt[] = []
-  broker.localBus.on('command.receipt', receipt => receipts.push(receipt))
+  await run.execution.resume()
   const complete = async (sha256 = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', path = 'input.lock') => {
     const { runId, toolCallId, agent, cwd } = trial.calls.at(-1)!
     assert.equal(agent, 'dependency-resolver')
@@ -434,9 +414,11 @@ test('operator-authorized dependency acquisition verifies artifacts before retry
     const output = JSON.stringify({ check: 'Verify all dependency inputs for T1', passed: true,
       evidence: 'Verified lock and fixtures', artifacts: [{ path, sha256 }] })
     const event = { runId, toolCallId, mode: 'single', success: true, state: 'complete', results: [{ agent, success: true, output }] }
-    assert.equal(await controller.native(runId, event), true)
-    assert.equal(await controller.native(runId, event), false)
-    const [verify, settlement] = receipts.slice(-2)
+    receipts.length = 0
+    assert.equal(await run.worker.native(runId, event), true)
+    assert.equal(await run.worker.native(runId, event), false)
+    const verify = receipts.find(r => r.action === 'dependencies.verify')!
+    const settlement = receipts.find(r => r.action === 'worker.settle')!
     assert.equal(receipts.filter(r => r.action === 'dependencies.verify').length, 1)
     receipts.length = 0
     assert.equal(verify.action, 'dependencies.verify')
@@ -446,21 +428,22 @@ test('operator-authorized dependency acquisition verifies artifacts before retry
   writeFileSync(join(tree.cwd, 'input.lock'), 'abc')
   await complete('0'.repeat(64))
   assert.equal(trial.calls.length, 2)
-  assert.match((await controller.inspect()).attempts[0].evidence!, /Unverified dependency/)
+  assert.match((await run.execution.inspect()).attempts[0].evidence!, /Unverified dependency/)
+  reply({ answer: 'Acquire the required inputs.', offered: { kind: 'acquire' } })
   symlinkSync('input.lock', join(tree.cwd, 'linked.lock'))
   for (const path of ['missing.lock', 'linked.lock']) {
     await ask()
     await complete(undefined, path)
-    const { attempts } = await controller.inspect()
+    const { attempts } = await run.execution.inspect()
     assert.deepEqual(attempts.map(a => [a.requestId, a.state]), [[request, 'blocked']])
   }
   await ask()
   await complete()
   assert.deepEqual(trial.calls.map(c => c.agent), ['worker', ...Array(4).fill('dependency-resolver'), 'worker'])
   assert.match(trial.calls.at(-1)!.task, /Verified lock and fixtures/)
-  const [debug] = await controller.completed({ terminal: 'observed', success: true, summary: 'ready', runId: trial.calls.at(-1)!.runId })
-  await controller.completed({ ...denied, runId: debug })
-  await messageRun(run, 'I want you to install the needed dependencies so the worker can continue', undefined, ctx)
+  await finish(trial.calls.at(-1)!, { implemented: true, summary: 'ready' })
+  await finish(trial.calls.at(-1)!, { ...denied, check: 'Filters persist', passed: false, evidence: 'Need network access' })
+  await run.chat.send('I want you to install the needed dependencies so the worker can continue')
   await complete()
   assert.equal(trial.calls.at(-1)!.agent, 'debug')
 })

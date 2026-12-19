@@ -320,7 +320,7 @@ function coordinator(pi: Host, host: Context) {
   function askDraft(key: string, text: string) {
     const source = draftAt(key)
     if (!source || existsSync(join(key, 'archived.json'))) throw Error('Draft unavailable')
-    return ask(key, source.cwd, reviewPlan(source), text, undefined, undefined, chatSkills(pi))
+    return ask(key, source.cwd, reviewPlan(source), text, chatSkills(pi))
   }
   async function dispatch(action: string, key: string): Promise<void | boolean> {
     if (action === 'takeover') return !driver.owner

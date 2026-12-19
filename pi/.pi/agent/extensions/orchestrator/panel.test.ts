@@ -234,7 +234,7 @@ test('sidebar discovers, cancels, provisions and restores a plan without launchi
 cat >/dev/null
 touch "${pending}"
 while [ ! -f "${release}" ]; do sleep 0.05; done
-echo reply
+echo '{"answer":"reply"}'
 `, { mode: 0o700 })
         process.env.PATH = temp + ':' + oldPath
         const question = client.request(previous, 'chat', 'Are we ready?')
@@ -366,7 +366,7 @@ test('blocker and specialist prompts never consume general chat, and blank chat 
   assert.equal(draft.text, '')
 })
 
-test('resolving a permission blocker returns to the unsent plan draft', async t => {
+test('a finding conversation keeps its package scope and does not consume the plan draft', async t => {
   const { conversationPane } = await import('./panel.ts')
   const draft = { text: 'General note', onAppend: () => () => {} }
   const run = { draft, directory: temporaryDirectory(t), execution: {
@@ -380,18 +380,18 @@ test('resolving a permission blocker returns to the unsent plan draft', async t 
         const view = factory(tui, {}, {}, resolve)
         const screen = view.render(115).join('')
         if (!sent.length) {
-          assert.match(screen, /Permission blocker/)
+          assert.match(screen, /Ask orchestrator · WP3/)
           view.handleInput!('x')
           view.handleInput!('\r')
         } else {
-          assert.match(screen, /Chat with orchestrator/)
-          assert.match(screen, /General note/)
+          assert.match(screen, /Ask orchestrator · WP3/)
+          assert.doesNotMatch(screen, /General note/)
           view.handleInput!('\x1b')
         }
       })
     },
   }} as unknown as Context
-  await conversationPane(ctx, run.directory, 'chat request', async text => {
+  await conversationPane(ctx, run.directory, 'chat WP3', async text => {
     sent.push(text)
     return 'Resolved'
   }, run)

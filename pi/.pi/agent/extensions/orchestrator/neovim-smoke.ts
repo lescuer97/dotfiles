@@ -73,7 +73,7 @@ test('review five selections in three Neovim windows and submit one edited chat'
   delete process.env.TMUX
   delete process.env.TMUX_PANE
   const input = join(temp, 'submitted')
-  writeFileSync(join(temp, 'pi'), '#!/bin/sh\ncat >> "' + input + '"\necho answered', { mode: 0o700 })
+  writeFileSync(join(temp, 'pi'), `#!/bin/sh\ncat >> "${input}"\nprintf '%s\\n' '{"answer":"answered"}'\n`, { mode: 0o700 })
   tmux('-f', '/dev/null', 'new-session', '-d', '-x', '220', '-y', '42', '-s', 'review', '/bin/sleep', '90')
   const runs: Run[] = []
   try {

@@ -6,6 +6,7 @@ import { temporaryDirectory } from './test-fixture.ts'
 import { history, ask, steer } from './chat.ts'
 import { createPlan } from './create.ts'
 import type { ParentBus } from './rpc.ts'
+import { actionFixture } from './actions-fixture.ts'
 
 const delivered = { state: 'delivered', deliveryStatus: 'delivered', targets: [{ index: 0, state: 'delivered' }] }
 
@@ -50,59 +51,79 @@ echo '## WP1 — Test
   await assert.rejects(createPlan(dir, '', ui), /EEXIST/)
 })
 
-test('only explicit dependency requests delegate acquisition', async () => {
-  const { requestsDependencies } = await import('./dependencies.ts')
-  for (const text of ['Install missing dependencies', 'Please fetch the licensed fixtures', 'Resolve dependency issues in WP1'])
-    assert.equal(requestsDependencies(text), true)
-  for (const text of ['Why did dependency installation fail?', 'Do not install packages', 'Install dependencies?', 'Fix the tests', 'Worker says install dependencies'])
-    assert.equal(requestsDependencies(text), false)
+test('operator orders steer exactly one current specialist through the registered broker', async t => {
+  const { run, trial, receipts, control, reply, evidence, release, finish } = await actionFixture(t)
+  await run.execution.start()
+  const [wp2, wp3] = trial.calls
+  reply({ answer: 'Repeat the original check.', offered: { kind: 'steer', instructions: 'Rerun the original acceptance check' } })
+  assert.match(String(await run.chat.send('Have WP2’s running worker rerun its original check')), /WP2 · T4 · worker · Guidance delivered/)
+  assert.match(String(await run.chat.send('Tell the worker to rerun its check', 'WP3')), /WP3 · T5 · worker · Guidance delivered/)
+  assert.deepEqual(trial.steering.map(value => value.id), [wp2.runId, wp3.runId])
+  assert.equal(control.confirms, 0)
+  assert.deepEqual(evidence().context.attempts.map((a: { packageId: string }) => a.packageId), ['WP3'])
+  const send = receipts.findLast(r => r.action === 'chat.send')!
+  const nested = receipts.filter(r => r.parentId === send.requestId)
+  assert.ok(['turn.context', 'turn.decide', 'turn.apply', 'turn.respond'].every(action => nested.some(r => r.action === action)))
+  const applied = nested.find(r => r.action === 'turn.apply')!
+  const steered = receipts.find(r => r.action === 'worker.steer' && r.parentId === applied.requestId)!
+  assert.equal(steered.actor, 'operator')
+  assert.equal(steered.target, 'run')
+  assert.ok(receipts.some(r => r.action === 'worker.status' && r.parentId === steered.requestId))
+
+  reply({ answer: 'Which work package?' })
+  assert.match(String(await run.chat.send('Retry it')), /Which single target.*WP2.*WP3/)
+  reply({ answer: 'No stop requested.' })
+  assert.match(String(await run.chat.send('> Stop WP2\n\nWhat would you do?')), /No stop requested/)
+  reply({ answer: 'Stop WP2.', offered: { kind: 'stop' } })
+  assert.match(String(await run.chat.send('Stop WP2')), /Stop declined/)
+  assert.equal(control.confirms, 1)
+  assert.equal(trial.methods.filter(m => m === 'stop').length, 0)
+  for (const bad of [{ packageId: 'WP3' }, { requestId: 'foreign' }, { command: 'touch unauthorized' }]) {
+    reply({ answer: 'Invalid', offered: { kind: 'steer', instructions: 'Inspect the existing inputs', ...bad } })
+    await assert.rejects(run.chat.send('Fix WP2'), /out-of-scope/)
+  }
+  reply({ answer: 'Guidance', offered: { kind: 'steer', instructions: 'Check existing inputs' } })
+  await assert.rejects(run.chat.send('Fix WP2', undefined, true), /out-of-scope/)
+  reply({ answer: 'Race', wait: true, offered: { kind: 'steer', instructions: 'Check existing inputs' } })
+  const raced = assert.rejects(run.chat.send('Fix WP2 now'), /WP2 changed/)
+  await t.waitFor(() => assert.match(evidence().message, /^Fix WP2 now$/))
+  trial.observed = true
+  await finish(wp2, { implemented: false, category: 'ambiguity', summary: 'A decision is required' })
+  release()
+  await raced
+  assert.deepEqual(trial.steering.map(value => value.id), [wp2.runId, wp3.runId])
+  trial.observed = false
+  control.confirm = true
+  reply({ answer: 'Stop WP3.', offered: { kind: 'stop' } })
+  assert.match(String(await run.chat.send('Stop WP3')), /WP3.*Runner exit verified/)
+  assert.equal(trial.methods.filter(m => m === 'stop').length, 1)
+  assert.equal((await run.execution.inspect()).attempts.find(a => a.runId === wp3.runId)?.operatorStopped, true)
 })
 
-test('chat signals target current running specialists only, with confirmation and per-run receipts', async t => {
-  const { messageRun } = await import('./panel.ts')
-  const cwd = temporaryDirectory(t)
-  const path = process.env.PATH
-  t.after(() => { process.env.PATH = path })
-  process.env.PATH = cwd + ':' + path
-  const ids = ['one', 'two']
-  const sent: string[] = []
-  let reply!: (value: unknown) => void
-  const bus: ParentBus = {
-    on(_, cb) { reply = cb; return () => {} },
-    emit(_, payload) {
-      const { method, requestId, params } = payload as any
-      assert.equal(method, 'steer')
-      sent.push(params.id)
-      reply({ version: 1, requestId, success: true, data: { details: {
-        steering: { ...delivered, sourceRunId: params.id },
-      } } })
-    },
-  }
-  const run = { directory: cwd, plan: { cwd, packages: [] }, worker: {
-    steer: async (id: string, text: string) => 'Guidance ' + await steer(bus, cwd, id, text),
-    stop: async (id: string) => { sent.push('stop ' + id) },
-  }, execution: {
-    inspect: async () => ({ attempts: ids.map(runId => ({ runId, state: 'running', agent: 'worker' })) }),
-  }} as unknown as import('./panel.ts').Run
-  let approved = false
-  const ctx = { ui: { confirm: async () => approved }, isProjectTrusted: () => true } as unknown as import('./host.ts').Context
-  const send = (targets: string[], stop = false) => {
-    const result = { answer: 'Check inputs', signals: targets.map(runId => ({ runId, stop, message: 'Inspect lockfile' })) }
-    writeFileSync(join(cwd, 'pi'), "#!/bin/sh\ncat >/dev/null\necho '" + JSON.stringify(result) + "'\n", { mode: 0o700 })
-    return messageRun(run, stop ? 'Stop the stuck worker' : 'Guide them', undefined, ctx)
-  }
-  await send(ids)
-  approved = true
-  await assert.rejects(send(['one', 'foreign']), /Unknown specialist/)
-  assert.deepEqual(sent, [])
-  assert.match(await send(ids), /one · Guidance delivered.*two · Guidance delivered/s)
-  assert.deepEqual(sent, ids)
-  approved = false
-  await send(['two'], true)
-  assert.deepEqual(sent, ids)
-  approved = true
-  assert.match(await send(['two'], true), /Runner exit verified/)
-  assert.deepEqual(sent, [...ids, 'stop two'])
+test('a non-permission finding can explain, retry, and independently reverify one idle package', async t => {
+  const { run, trial, reply, evidence, finish } = await actionFixture(t)
+  await run.execution.start()
+  trial.observed = true
+  const [unrelated, worker] = trial.calls
+  const fail = { implemented: false, category: 'ambiguity', summary: 'The preferences fixture exited without a result' }
+  await finish(worker, fail)
+  reply({ answer: 'The preferences fixture exited without a result.' })
+  const before = trial.methods.length
+  assert.match(String(await run.chat.send('Why is WP3 blocked?', 'WP3')), /fixture exited/)
+  assert.match(evidence().context.attempts.at(-1).evidence, /preferences fixture/)
+  assert.equal(trial.methods.length, before)
+  reply({ answer: 'Retry the work.', offered: { kind: 'retry',
+    instructions: 'Inspect the existing edits and preserve the original acceptance check.' } })
+  assert.match(String(await run.chat.send('Can you fix WP3?', 'WP3')), /WP3 · T5 · worker retry queued/)
+  const retry = trial.calls.at(-1)!
+  assert.equal(retry.cwd, worker.cwd)
+  assert.match(retry.task, /Inspect the existing edits.*preserve the original acceptance check/)
+  await finish(retry, fail)
+  reply({ answer: 'Recheck.', offered: { kind: 'reverify' } })
+  assert.match(String(await run.chat.send('Recheck the existing edits', 'WP3')), /WP3 · T5 · independent verification queued/)
+  assert.equal(trial.calls.at(-1)!.agent, 'debug')
+  assert.match(trial.calls.at(-1)!.task, /Acceptance: Preferences persist/)
+  assert.ok((await run.execution.inspect()).attempts.some(a => a.runId === unrelated.runId && a.state === 'running'))
 })
 
 test('Pi scheduled and pending signals are queued, failed targets remain unconfirmed', async t => {

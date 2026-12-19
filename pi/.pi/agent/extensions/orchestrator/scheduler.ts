@@ -1,11 +1,8 @@
-import type { Recovery } from './chat.ts'
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
 import { misplaced, repair as applyRepair } from './repair.ts'
 import { SetupRequired } from './environment.ts'
 import { stopRunner } from './cancel.ts'
 import { finishResolution, verifyDependencies } from './dependencies.ts'
-import { automaticDecision, checkGuard, guardFor, inspectWorkspace, installedInput, recoveryBudget, safeGuidance, sensitivePath, type AutomaticDecision, type Guard, type LockedInput, type RecoveryMode } from './actions.ts'
+import { actionContext, automaticDecision, checkGuard, guardFor, inspectWorkspace, installedInput, recoveryBudget, safeGuidance, sensitivePath, type AutomaticDecision, type Guard, type LockedInput, type RecoveryMode, type Turn } from './actions.ts'
 import { serialQueue, type Pool } from './pool.ts'
 import { randomUUID } from 'node:crypto'
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
@@ -22,8 +19,6 @@ import { queueRework, recordCorrection, reworkTarget, reviewText } from './rewor
 import { createHash } from 'node:crypto'
 import { lstatSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
-
-const runCommand = promisify(execFile)
 
 async function session<T>(directory: string, fn: (run: Run) => T | Promise<T>) {
   return withCoordinator(directory, createRegistry(), async harness => {
@@ -1048,10 +1043,54 @@ export function executionController(bus: ParentBus, directory: string, source: S
     repair: (id: string, description: string, evidence: string, guard?: Guard) =>
       enqueue(() => repairFiles(id, description, evidence, guard)),
     correct: (packageId: string, instruction: string) => intervene(packageId, instruction),
+    correctScoped: (guard: Guard, instruction: string) => enqueue(async () => {
+      const paused = await session(directory, run => {
+        bus.signal?.throwIfAborted()
+        if (hooks?.available?.() === false) throw Error('Coordinator unavailable')
+        checkGuard(run, source, guard)
+        const eligible = candidate(run, source, guard.packageId, true)
+        if (!eligible || eligible.blocked.length !== 1 || eligible.blocked[0].requestId !== guard.requestId ||
+            !eligible.round || !instruction.trim() || !correct(run, eligible, { human: instruction, pauseForHuman: false }))
+          throw Error('Expected one idle review blocker with unchanged approved scope.')
+        return run.paused
+      })
+      if (!paused) await dispatch()
+      return paused
+    }),
     reviewScope: (packageId: string, instruction: string) => intervene(packageId, instruction, { scopeReview: true }),
     repaired: (packageId: string, evidence: string, dispatchNow = false) => intervene(packageId, evidence, { repaired: true, pauseForHuman: !dispatchNow }),
     reworkContext: (packageId: string) => enqueue(() => session(directory, run =>
       reworkTarget(run, source, packageId, true).evidence())),
+    actionContext: (turn: Turn, owner: boolean) => enqueue(() => session(directory, run => actionContext(run, source, turn, owner))),
+    inspectWorkspace: (id: string, kind: 'worktree' | 'inputs') =>
+      enqueue(() => session(directory, run => inspectWorkspace(run, source, id, kind))),
+    assertTarget: (guard: Guard) => enqueue(() => session(directory, run => checkGuard(run, source, guard))),
+    repairPreview: (guard: Guard) => enqueue(() => session(directory, run => {
+      checkGuard(run, source, guard)
+      const fix = misplaced(source, run.approval!.fingerprint, snapshot(run), guard.packageId)
+      if (fix) return { description: fix.description, evidence: fix.evidence }
+    })),
+    restartPackage: (guard: Guard) => enqueue(async () => {
+      const paused = await session(directory, run => {
+        bus.signal?.throwIfAborted()
+        if (hooks?.available?.() === false) throw Error('Coordinator unavailable')
+        checkGuard(run, source, guard)
+        const { packageId } = guard
+        const tree = run.workspaces.find(w => w.packageId === packageId)
+        if (!tree || tree.pendingSetup || run.attempts.some(a => a.packageId === packageId &&
+          (active(a) || a.resolveInputs || a.repair?.status === 'pending' || a.repair?.status === 'unconfirmed')))
+          throw Error('Package still has pending or unconfirmed work.')
+        const rounds = JSON.parse(JSON.stringify(run.rounds.filter(r => r.packageId === packageId)))
+        run.rounds = run.rounds.filter(r => r.packageId !== packageId)
+        recordCorrection(run, { packageId, task: packageId, human: true, restart: true,
+          instruction: 'Restart on the existing checkout. Preserve existing edits, independently verify each approved task.' },
+          a => a.packageId === packageId)
+        run.corrections.at(-1)!.rounds = rounds
+        return run.paused
+      })
+      if (!paused) await dispatch()
+      return paused
+    }),
     rework: (packageId: string, token: string, instruction: string, guard?: Guard) => enqueue(async () => {
       const paused = await session(directory, run => {
         bus.signal?.throwIfAborted()
@@ -1216,7 +1255,8 @@ export function executionController(bus: ParentBus, directory: string, source: S
       else await dispatch()
       return paused
     }),
-    steerBlocked: (requestId: string, action: Recovery, retainException = false) => enqueue(async () => {
+    steerBlocked: (requestId: string, action: { instructions: string } | { dependencies: string }, retainException = false,
+      guard?: Guard) => enqueue(async () => {
       const current = (run: Run) => {
         const a = run.attempts.find(a => a.requestId === requestId)
         if (!a || a.resolveInputs || !permissionBlock(a)) throw Error('Permission blocker changed. Refresh the sidebar.')
@@ -1226,29 +1266,19 @@ export function executionController(bus: ParentBus, directory: string, source: S
       }
       bus.signal?.throwIfAborted()
       if (retainException && !('instructions' in action && action.instructions.trim())) throw Error('Expected verification instructions')
-      const shell = 'command' in action
-      if (shell) {
-        const cwd = await session(directory, run => current(run).tree.cwd)
-        // The dashboard sends only the exact command selected in the reply.
-        try {
-          await runCommand('/bin/sh', ['-ec', action.command], {
-            cwd, signal: bus.signal, timeout: 300000, maxBuffer: 8 * 1024 * 1024,
-            env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, LANG: process.env.LANG },
-          })
-        } catch (error) {
-          throw Error('Worktree action failed (' + String(object(error).code ?? 'interrupted') + '). Inspect ' + cwd + ' before retrying.')
-        }
-      }
-      bus.signal?.throwIfAborted()
       const paused = await session(directory, run => {
+        if (hooks?.available?.() === false) throw Error('Coordinator unavailable')
+        if (guard) checkGuard(run, source, guard)
         const { blocked: a } = current(run)
+        if (guard && a.requestId !== guard.requestId) throw Error('Permission blocker superseded.')
+        if (guard) a.followUp = true
         if (retainException && 'instructions' in action) {
           if (a.agent !== 'debug') throw Error('Only verification can have an exception')
           a.verificationException = action.instructions.trim()
           retire(run, a)
         } else if ('dependencies' in action) a.resolveInputs = action.dependencies
         else {
-          a.steering = shell ? 'The orchestrator ran a worktree command successfully. Check the original blocker again locally.' : action.instructions.trim()
+          a.steering = action.instructions.trim()
           retire(run, a)
         }
         return run.paused

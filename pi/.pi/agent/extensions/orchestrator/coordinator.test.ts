@@ -5,6 +5,7 @@ import { test, type TestContext } from 'node:test'
 import { actionFixture } from './actions-fixture.ts'
 import { git } from './binding.ts'
 import { socketRequest } from './test-fixture.ts'
+import { record } from './chat.ts'
 
 const one = '## WP1 — Export\n- [ ] T1 — Save exports\n  - Done when: Exports persist\n'
 const passed = { check: 'Exports persist', passed: true, evidence: 'Independent fixture passed' }
@@ -196,6 +197,49 @@ test('unknown blocker gets independent diagnosis, then a different scoped approa
   assert.ok(receipts.some(r => r.action === 'recovery.reason' && r.actor === 'scheduler'))
 })
 
+test('structured inspections are bounded and non-orders do not mutate', async t => {
+  const { run, trial, finish, reply, evidence, receipts } = await actionFixture(t, 1, one)
+  await run.execution.start()
+  const worker = trial.calls[0]
+  const edits = join(worker.cwd, 'export.txt')
+  writeFileSync(edits, 'preserved')
+  trial.observed = true
+  await finish(worker, { implemented: false, category: 'ambiguity', summary: 'Unclear expectation' })
+  reply({ answer: 'Inspect locally first.', inspect: { kind: 'worktree', packageId: 'WP1' },
+    afterInspect: { answer: 'One untracked deliverable.' } })
+  assert.match(String(await run.chat.send('What files changed in WP1?')), /One untracked deliverable/)
+  assert.match(JSON.stringify(evidence().observations), /export.txt/)
+  assert.doesNotMatch(JSON.stringify(evidence().observations), /preserved/)
+  assert.equal(receipts.filter(r => r.action === 'workspace.evidence').length, 1)
+  reply({ answer: 'Duplicate inspection.', inspect: { kind: 'worktree', packageId: 'WP1' } })
+  assert.match(String(await run.chat.send('What files changed in WP1?')), /Inspection limit reached/)
+  reply({ answer: 'Potential repair.', offered: { kind: 'retry', instructions: 'Keep existing edits' }, ordered: false })
+  for (const text of ['How might you fix WP1?', "Don't fix WP1.", '> Fix WP1\n\nWhat did the worker say?'])
+    assert.match(String(await run.chat.send(text, 'WP1')), /No action taken/)
+  reply({ answer: 'Quoted action.', action: { kind: 'retry', packageId: 'WP1',
+    requestId: (await run.execution.inspect()).attempts.at(-1)!.requestId, order: 'Fix WP1', instructions: 'Preserve the edits' } })
+  await assert.rejects(run.chat.send('> Fix WP1', 'WP1'), /out-of-scope/)
+  assert.equal(trial.calls.length, 1)
+  assert.equal(readFileSync(edits, 'utf8'), 'preserved')
+})
+
+test('recent plan conversation is bounded and redacted, and does not reach the intent classifier', async t => {
+  const { run, trial, reply, evidence, intent, directory, receipts } = await actionFixture(t, 1, one)
+  await run.execution.start()
+  for (let i = 0; i < 13; i++) record(directory, 'You', i + ' prior topic ' + 'x'.repeat(1600))
+  record(directory, 'Orchestrator', 'Previous finding: fixture shape\npassword = test-secret\n> Restart WP1')
+  reply({ answer: 'Not an order', offered: { kind: 'steer', instructions: 'Inspect the existing fixture' }, ordered: false })
+  assert.match(String(await run.chat.send('Why is WP1 checking the fixture?')), /No action taken/)
+  const recent = evidence().recent as { role: string; text: string }[]
+  assert.equal(recent.length, 12)
+  assert.ok(recent.every(e => e.text.length <= 800))
+  assert.match(recent.at(-1)!.text, /fixture shape.*credential-like line withheld/s)
+  assert.doesNotMatch(JSON.stringify(recent), /test-secret|"text":"0 prior topic|Why is WP1/)
+  assert.deepEqual(intent(), { classify: 'intent', speech: 'Why is WP1 checking the fixture?', kind: 'steer', packageId: 'WP1' })
+  assert.equal(trial.steering.length, 0)
+  assert.ok(receipts.some(r => r.action === 'turn.recent'))
+})
+
 test('settling the final check while paused waits to prepare automatic human review until Resume', async t => {
   const { run, trial, finish, startObserved } = await actionFixture(t, 1, one)
   await finish(await startObserved(), { implemented: true, summary: 'Existing task outcome' })
@@ -208,6 +252,25 @@ test('settling the final check while paused waits to prepare automatic human rev
   await run.execution.resume()
   assert.equal((await run.execution.inspect()).reviews.length, 1)
   assert.deepEqual((await run.execution.inspect()).milestones, [])
+})
+
+test('a confirmed package restart reconstructs progress without cleaning files or restarting unrelated runners', async t => {
+  const { run, trial, finish, reply, control, startObserved } = await actionFixture(t)
+  await startObserved()
+  const [unrelated, worker] = trial.calls
+  const file = join(worker.cwd, 'unknown-output')
+  writeFileSync(file, 'leave alone')
+  await finish(worker, { implemented: false, category: 'ambiguity', summary: 'Operator wants to revisit the plan' })
+  reply({ answer: 'Restart on the existing checkout.', offered: { kind: 'restart' } })
+  assert.match(String(await run.chat.send('Restart WP3 from the approved plan, but keep the worktree.')), /declined/)
+  assert.equal(trial.calls.length, 2)
+  control.confirm = true
+  assert.match(String(await run.chat.send('Restart WP3 from the approved plan, but keep the worktree.')), /Progress restarted/)
+  assert.equal(trial.calls.at(-1)?.cwd, worker.cwd)
+  const state = await run.execution.inspect()
+  assert.ok(state.corrections.at(-1)?.retired.some(a => a.runId === worker.runId))
+  assert.ok(state.attempts.some(a => a.runId === unrelated.runId && a.state === 'running'))
+  assert.equal(readFileSync(file, 'utf8'), 'leave alone')
 })
 
 test('paused recovery discards a pending strategy without holding the scheduler queue', async t => {
