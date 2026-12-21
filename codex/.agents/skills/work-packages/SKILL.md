@@ -30,6 +30,6 @@ Inspect each returned diff including untracked files. Verify task evidence, the 
 }
 ```
 
-Include every task ID and assign every changed path exactly once. Keep tests with the behavior they verify. Use one commit when the outcome is indivisible. Present the actual proposal, results, risks and the commands `!review <slug> WP1` and `!wp commit <token> <slug> WP1`. Stop for the user's decision.
+Include every task ID and assign every changed path exactly once. Keep tests with the behavior they verify. Use one commit when the outcome is indivisible. Present the worktree path, actual proposal, results, risks and the approval command `!wp commit <token> <slug> WP1`. Stop for the user's decision.
 
-Each Neovim message contains one comment and a file range. Collect feedback by package in Codex and read the referenced lines in that worktree. Preserve the user's edits, send changes to its worker, reverify and repropose. Only the user runs the commit command. Integration needs separate explicit approval. Never merge, push, publish or remove worktrees as a side effect of this workflow.
+Collect feedback by package in Codex. Preserve the user's edits, send changes to its worker, reverify and repropose. Only the user runs the commit command. Integration needs separate explicit approval. Never merge, push, publish or remove worktrees as a side effect of this workflow.

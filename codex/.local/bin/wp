@@ -153,7 +153,7 @@ def proposal_step(state, record, wp, branch, token):
         record.write_text(json.dumps(state))
         print(json.dumps(proposal, indent=2, ensure_ascii=False))
         slug = Path(state["plan"]).parent.name
-        print(f"From the coordinator use !review {slug} {wp}. To approve run !wp commit {key} {slug} {wp}")
+        print(f"To approve from the coordinator run !wp commit {key} {slug} {wp}")
         return
     require(token == key == state["key"], "Stale approval. Recheck and propose again.")
     for group in groups:

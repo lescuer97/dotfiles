@@ -17,7 +17,7 @@ stow --no-folding -t "$HOME" pi
 
 ## Codex work packages
 
-Use Python 3.9+, Git, Codex CLI with `codex queue`, tmux, Neovim and Lazygit. Use this checkout’s `nvim` configuration and put `~/.local/bin` on PATH. The `codex` package adds a skill, a native agent profile and two executables. It leaves `config.toml`, credentials and existing model defaults alone.
+Use Python 3.9+, Git and the Codex CLI. Put `~/.local/bin` on PATH. The `codex` package adds a skill, a native agent profile and the `wp` executable. It leaves `config.toml`, credentials and existing model defaults alone.
 
 On a fresh installation create the directories below before linking. Use normal Stow folding for skills so Codex sees whole skill folders. If the shared skills are already installed, omit `agents` from the last two commands. Inspect conflicts before installing.
 
@@ -28,15 +28,14 @@ stow -t "$HOME" codex agents
 ```
 
 1. In Codex, use `$to-plan` to create and review `.scratch/search/README.md`. Substitute your own slug for `search`.
-2. From the project root in a tmux shell, run `wp run search WP1 WP2`. This opens one Codex coordinator with the ready worktrees added to its writable paths. It skips blocked packages. For an existing Codex chat, invoke `$work-packages search WP1 WP2` if it already has access to the sibling directories. `wp start search WP1` prepares a single checkout without launching Codex.
+2. From the project root, run `wp run search WP1 WP2`. This opens one Codex coordinator with the ready worktrees added to its writable paths. It skips blocked packages. For an existing Codex chat, invoke `$work-packages search WP1 WP2` if it already has access to the sibling directories. `wp start search WP1` prepares a single checkout without launching Codex.
 3. The coordinator uses `$handoff-prompt` to brief one Sol worker per ready package, inspects results after `$simplify-diff` and `$incremental-commits`, and runs `wp propose` in each worktree. See the [skill](codex/.agents/skills/work-packages/SKILL.md) for the proposal format. Each package starts from committed HEAD. Uncommitted files in the original checkout stay there.
-4. Type `!review search WP1` inside the coordinator. Use `!review` for the current checkout. Reopening focuses the same window and restores a missing pane. A different thread cannot take over an open review. Close that window before switching its feedback destination. Wait for the worker to finish before editing.
-5. Select code in Neovim, press **Space o c**, type a comment and press **Enter**. Each comment goes directly to the originating Codex queue with the package, file and line/column range. Selected code stays local. Escape cancels. Save edits before commenting if Codex needs to see them. Return with **Ctrl+b l**.
-6. Review the proposed subjects, file groups and check results. To approve the exact series, run `!wp commit <token> search WP1` from the coordinator. This creates local commits only. Keep the index unstaged. Plan, file or proposal changes require a fresh proposal. Integrate separately in the original checkout after review. Dependent packages require the approved tip in HEAD, so a squash merge will not unlock them.
+4. Run `wp show search WP1` to locate the worktree and inspect the changes. Give feedback in the coordinator chat.
+5. Review the proposed subjects, file groups and check results. To approve the exact series, run `!wp commit <token> search WP1` from the coordinator. This creates local commits only. Keep the index unstaged. Plan, file or proposal changes require a fresh proposal. Integrate separately in the original checkout after review. Dependent packages require the approved tip in HEAD, so a squash merge will not unlock them.
 
 The helper stores package records under the common Git directory in `codex-wp/<slug>/`. Use a fresh slug for a new plan. The POC expects one commit series per package, one group per file and one coordinator per plan. Git hooks run normally. If a commit fails mid-series, inspect the branch and index manually. The helper checks the submitted evidence and snapshot. It cannot verify that a written test result is true or prevent direct Git commands.
 
-Run `python3 -B tests/test_wp.py`, `sh tests/review.sh` and `nvim --headless -u NONE -i NONE -n -l nvim/tests/codex_review.lua` from the dotfiles root to test the workflow.
+Run `python3 -B tests/test_wp.py` from the dotfiles root to test the workflow.
 
 ## Shared agents and skills
 
