@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Start a to-plan worktree or propose and approve a local commit series."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+from graphlib import TopologicalSorter
+
+
+def git(*args, index=None):
+    env = dict(os.environ, GIT_LITERAL_PATHSPECS="1")
+    if index:
+        env["GIT_INDEX_FILE"] = str(index)
+    return subprocess.check_output(["git", *args], env=env).decode().removesuffix("\n")
+
+
+def require(ok, message):
+    if not ok:
+        raise SystemExit(message)
+
+
+class Blocked(Exception):
+    pass
+
+
+def parse(plan):
+    packages, owners, blockers = {}, {}, {}
+    package = task = None
+    checked = set()
+    for line in plan.splitlines():
+        if line.startswith("## "):
+            package = task = None
+            if line.startswith("## WP"):
+                match = re.fullmatch(r"## (WP[1-9]\d*) — .+", line)
+                require(match and match[1] not in packages, f"Bad or repeated package: {line}")
+                package = match[1]
+                packages[package] = set()
+        elif package and line.startswith("- ["):
+            match = re.fullmatch(r"- \[[ xX]\] (T[1-9]\d*) — .+", line)
+            require(match and match[1] not in owners, f"Bad or repeated task: {line}")
+            task = match[1]
+            owners[task] = package
+            blockers[task] = []
+        elif package and line.strip().lower().startswith("- blocked by"):
+            require(task and not blockers[task] and re.fullmatch(
+                r"  - Blocked by: T[1-9]\d*(, T[1-9]\d*)*", line), f"Invalid blockers: {line}")
+            blockers[task] = line.split(": ")[1].split(", ")
+        elif package and line.strip().startswith("- Done when"):
+            require(task and task not in checked and re.fullmatch(r"  - Done when: .*\S", line.rstrip()),
+                    f"Invalid check: {line}")
+            checked.add(task)
+    require(packages and set(owners.values()) == packages.keys(), "Missing or empty work package")
+    require(checked == owners.keys(), "Every task needs a Done when check")
+    for task, deps in blockers.items():
+        for dep in deps:
+            require(dep in owners, f"Unknown blocker {dep}")
+            if owners[dep] != owners[task]:
+                packages[owners[task]].add(owners[dep])
+    TopologicalSorter(blockers).prepare()
+    TopologicalSorter(packages).prepare()
+    return packages, owners
+
+
+def worktree(slug, wp, create=False):
+    require(re.fullmatch("[a-z0-9]+(-[a-z0-9]+)*", slug), "Invalid plan slug")
+    plan = root / ".scratch" / slug / "README.md"
+    packages, _ = parse(plan.read_text())
+    require(wp in packages, f"Choose from {', '.join(packages)}")
+    directory = common / "codex-wp" / slug
+    branch = f"codex/{slug}/{wp}"
+    path = root.with_name(f"{root.name}-{slug}-{wp}")
+    record = directory / f"{wp}.json"
+    if record.exists():
+        state = json.loads(record.read_text())
+        if create and state.get("approved"):
+            raise Blocked(f"{wp} already has approved commits. Use wp show to inspect the worktree.")
+        require(state["path"] == str(path) and path.is_dir()
+                and git("-C", path, "branch", "--show-current") == branch
+                and Path(git("-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir")) == common,
+                f"Worktree moved or changed. Inspect {record}")
+        require(state["deps"] == sorted(packages[wp]), "Package dependencies changed. Reconcile this worktree.")
+        return path
+    require(create, f"{wp} has no worktree. Run wp start {slug} {wp} first.")
+    for dep in sorted(packages[wp]):
+        prior = directory / f"{dep}.json"
+        tip = json.loads(prior.read_text()).get("approved") if prior.exists() else None
+        if not tip or git("merge-base", tip, "HEAD") != tip:
+            raise Blocked(f"{wp}: Blocked by {dep}. Approve its commits and integrate them into this checkout first.")
+    base = git("rev-parse", "HEAD")
+    directory.mkdir(parents=True, exist_ok=True)
+    git("worktree", "add", "-b", branch, path, base)
+    record.write_text(json.dumps(dict(path=str(path), plan=str(plan), base=base, deps=sorted(packages[wp]))))
+    return path
+
+
+def snapshot():
+    for operation in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"):
+        require(not Path(git("rev-parse", "--git-path", operation)).exists(), "Finish the pending Git operation first")
+    require(not git("diff", "--cached", "--name-only", "HEAD"), "Unstage changes before proposing or committing")
+    with tempfile.TemporaryDirectory() as tmp:
+        index = Path(tmp) / "index"
+        git("read-tree", "HEAD", index=index)
+        git("add", "-A", index=index)
+        return git("write-tree", index=index)
+
+
+def review(token):
+    branch = git("branch", "--show-current")
+    match = re.fullmatch(r"codex/([a-z0-9-]+)/(WP\d+)", branch)
+    require(match, "Run this in a wp worktree")
+    slug, wp = match.groups()
+    record = common / "codex-wp" / slug / f"{wp}.json"
+    with record.open("r+") as file:
+        fcntl.flock(file, fcntl.LOCK_EX)
+        proposal_step(json.load(file), record, wp, branch, token)
+
+
+def proposal_step(state, record, wp, branch, token):
+    require(state["path"] == str(root) and state["base"] == git("rev-parse", "HEAD"),
+            "The worktree or its HEAD changed. Inspect the package before continuing.")
+    plan = Path(state["plan"]).read_text()
+    packages, owners = parse(plan)
+    require(wp in packages, f"{wp} no longer exists")
+    require(state["deps"] == sorted(packages[wp]), "Package dependencies changed. Reconcile this worktree.")
+    tree = snapshot()
+    proposal = state["proposal"] if token else json.load(sys.stdin)
+    tasks = {task for task, owner in owners.items() if owner == wp}
+    require(isinstance(proposal, dict) and isinstance(proposal.get("checks"), dict)
+            and proposal["checks"].keys() == tasks, "Give verification evidence for every package task")
+    for value in [proposal.get("simplify"), *proposal["checks"].values()]:
+        require(isinstance(value, str) and value.strip(), "Missing simplification or check evidence")
+    groups = proposal.get("commits")
+    require(isinstance(groups, list) and groups, "Give an ordered list of commits")
+    paths = []
+    for group in groups:
+        require(isinstance(group, dict) and isinstance(group.get("subject"), str)
+                and group["subject"].strip() and isinstance(group.get("files"), list)
+                and group["files"] and all(isinstance(p, str) for p in group["files"]),
+                "Each commit needs a subject and files")
+        paths.extend(group["files"])
+    changed = git("diff", "--name-only", "-z", "--no-renames", "HEAD", tree).split("\0")[:-1]
+    require(sorted(paths) == sorted(changed), f"Assign each changed file exactly once: {changed}")
+    snapshot_id = json.dumps([branch, state["base"], plan, tree, proposal], sort_keys=True)
+    key = hashlib.sha256(snapshot_id.encode()).hexdigest()[:16]
+    if not token:
+        state.update(proposal=proposal, key=key)
+        record.write_text(json.dumps(state))
+        print(json.dumps(proposal, indent=2, ensure_ascii=False))
+        slug = Path(state["plan"]).parent.name
+        print(f"From the coordinator use !review {slug} {wp}. To approve run !wp commit {key} {slug} {wp}")
+        return
+    require(token == key == state["key"], "Stale approval. Recheck and propose again.")
+    for group in groups:
+        git("restore", "--staged", "--source=" + tree, "--", *group["files"])
+        print(git("commit", "-m", group["subject"]))
+    require(git("rev-parse", "HEAD^{tree}") == tree, "Committed tree differs from review. Inspect Git history.")
+    state["approved"] = git("rev-parse", "HEAD")
+    record.write_text(json.dumps(state))
+
+
+cli = argparse.ArgumentParser(description=__doc__)
+commands = cli.add_subparsers(dest="action", required=True)
+for name, help_text in [("start", "create or reopen a package"), ("show", "locate an existing package")]:
+    command = commands.add_parser(name, help=help_text)
+    command.add_argument("slug")
+    command.add_argument("package")
+run = commands.add_parser("run", help="open Codex with the selected worktrees writable")
+run.add_argument("slug")
+run.add_argument("packages", nargs="+")
+commands.add_parser("propose", help="read simplification, checks and commit groups as JSON from stdin")
+commit = commands.add_parser("commit", help="approve and commit an exact proposal")
+commit.add_argument("token")
+commit.add_argument("slug", nargs="?")
+commit.add_argument("package", nargs="?")
+args = cli.parse_args()
+try:
+    root = Path(git("rev-parse", "--show-toplevel"))
+    os.chdir(root)
+    common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir"))
+    if args.action in ("start", "show"):
+        print(worktree(args.slug, args.package, create=args.action == "start"))
+    elif args.action == "run":
+        flags, ready = [], []
+        for wp in dict.fromkeys(args.packages):
+            try:
+                path = worktree(args.slug, wp, create=True)
+            except Blocked as error:
+                print(error, file=sys.stderr)
+                continue
+            flags.extend(["--add-dir", str(path)])
+            ready.append(wp)
+        require(ready, "No selected packages ready")
+        prompt = "$work-packages " + args.slug + " " + " ".join(ready)
+        os.execvp("codex", ["codex", *flags, prompt])
+    else:
+        if args.action == "commit" and args.slug:
+            require(args.package, "Specify both slug and package")
+            root = worktree(args.slug, args.package)
+            os.chdir(root)
+        review(getattr(args, "token", None))
+except (Blocked, OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+    sys.exit(f"wp: {error}")
