@@ -1,0 +1,15 @@
+# Only share portable Pi configuration, never the rest of the agent directory.
+/.pi/*
+!/.pi/agent/
+/.pi/agent/*
+!/.pi/agent/AGENTS.md
+!/.pi/agent/settings.json
+!/.pi/agent/models.json
+!/.pi/agent/prompts/
+!/.pi/agent/extensions/
+/.pi/agent/prompts/*
+!/.pi/agent/prompts/*.md
+/.pi/agent/extensions/*
+!/.pi/agent/extensions/subagent/
+/.pi/agent/extensions/subagent/*
+!/.pi/agent/extensions/subagent/config.json

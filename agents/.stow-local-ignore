@@ -1,0 +1,9 @@
+^/\.gitignore$
+^/\.agents/(?!(?:skills|subagents)(?:/|$)).*
+^/\.agents/subagents/(?![^/]+\.md$).*
+\.env.*
+.*\.(?:pem|key|p12|pfx|pyc)
+(?:auth|credentials)\.json
+node_modules
+__pycache__
+\.DS_Store

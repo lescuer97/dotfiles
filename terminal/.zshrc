@@ -5,9 +5,9 @@ if [[ -r "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh" ]]
   source "${XDG_CACHE_HOME:-$HOME/.cache}/p10k-instant-prompt-${(%):-%n}.zsh"
 fi
 
-source ~/powerlevel10k/powerlevel10k.zsh-theme
+# source ~/powerlevel10k/powerlevel10k.zsh-theme
 source "$HOME/.cargo/env"
-ZSH_THEME="powerlevel10k/powerlevel10k"
+# ZSH_THEME="powerlevel10k/powerlevel10k"
 export WASMTIME_HOME="$HOME/.wasmtime"
 
 export PATH="$WASMTIME_HOME/bin:$PATH"
@@ -56,6 +56,33 @@ alias audio-fix="systemctl --user restart pipewire.service"
 alias fix-screen="xrandr --output Virtual-1 --mode 1920x1080"
 alias 1440-screen="xrandr --output Virtual-1 --mode 2560x1440_142.00"
 
+numes() {
+    if [[ ${1-} == run && ${2-} == pi ]]; then
+        local arg provider model use_defaults=1
+        for arg in "$@"; do
+            case "$arg" in
+                --) break ;;
+                --agent-dir|--agent-dir=*)
+                    command numes "$@"
+                    return $?
+                    ;;
+                --provider|--provider=*|--model|--model=*) use_defaults=0 ;;
+            esac
+        done
+        shift 2
+        if [[ $use_defaults == 1 ]] &&
+            { IFS= read -r -d '' provider && IFS= read -r -d '' model; } < <(
+                command jq -s --raw-output0 '
+                    select(length == 1) | .[0] | [.defaultProvider, .defaultModel]
+                    | select(all(.[]; type == "string" and length > 0)) | .[]
+                ' "$HOME/.pi/agent/settings.json" 2>/dev/null
+            ); then
+            set -- --provider "$provider" --model "$model" "$@"
+        fi
+        set -- run pi --agent-dir "$HOME/.pi/agent" "$@"
+    fi
+    command numes "$@"
+}
 
 # pnpm
 export PNPM_HOME="/home/leo/.local/share/pnpm"
@@ -81,5 +108,7 @@ bindkey "^[[1;5C" forward-word
 bindkey "^[[1;5D" backward-word
 export PATH="/home/leo/.local/bin:/home/leo/.pyenv/shims:/home/leo/.pyenv/bin:::::/home/leo/.deno/bin::/home/leo/.wasmer/bin:/home/leo/.nvm/versions/node/v20.11.0/bin:/home/leo/.deno/bin:/home/leo/.wasmtime/bin:/home/leo/.pyenv/bin:::::/home/leo/.deno/bin::/home/leo/.wasmer/bin:/home/leo/.nvm/versions/node/v20.11.0/bin:/home/leo/.deno/bin:/home/leo/.wasmtime/bin:/bin:::::/home/leo/.deno/bin::/home/leo/.wasmer/bin:/home/leo/.nvm/versions/node/v20.11.0/bin:/home/leo/.deno/bin:/home/leo/.wasmtime/bin:/home/leo/.local/share/pnpm:/bin:::::/home/leo/.deno/bin::/home/leo/.wasmer/bin:/home/leo/.nvm/versions/node/v20.11.0/bin:/home/leo/.deno/bin:/home/leo/.wasmtime/bin:/home/leo/.cargo/bin:/home/leo/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin:/home/leo/.wasmer/globals/wapm_packages/.bin:/usr/local/go/bin:/home/leo/go/bin:/home/leo/.local/bin:/home/leo/.local/bin/lnd:/home/leo/.lua-lsp/bin:/home/leo/.nvm/versions/node/v17.2.0/lib/node_modules/vscode-langservers-extracted:/home/leo/.wasmer/globals/wapm_packages/.bin:/usr/local/go/bin:/home/leo/go/bin:/home/leo/.local/bin:/home/leo/.local/bin/lnd:/home/leo/.lua-lsp/bin:/home/leo/.nvm/versions/node/v17.2.0/lib/node_modules/vscode-langservers-extracted:/home/leo/.wasmer/globals/wapm_packages/.bin:/usr/local/go/bin:/home/leo/go/bin:/home/leo/.local/bin:/home/leo/.local/bin/lnd:/home/leo/.lua-lsp/bin:/home/leo/.nvm/versions/node/v17.2.0/lib/node_modules/vscode-langservers-extracted:/home/leo/.wasmer/globals/wapm_packages/.bin:/usr/local/go/bin:/home/leo/go/bin:/home/leo/.local/bin:/home/leo/.local/bin/lnd:/home/leo/.lua-lsp/bin:/home/leo/.nvm/versions/node/v17.2.0/lib/node_modules/vscode-langservers-extracted"
 export PATH="$HOME/zig-linux-x86_64-0.14.0/:$PATH"
-source ~/powerlevel10k/powerlevel10k.zsh-theme
+# source ~/powerlevel10k/powerlevel10k.zsh-theme
 fpath+=${ZDOTDIR:-~}/.zsh_functions
+export PATH="/home/leo/.zapstore:$PATH"
+

@@ -1,0 +1,55 @@
+{
+  "packages": [
+    {
+      "source": "npm:pi-subagents@0.90.0",
+      "prompts": [],
+      "skills": ["!council-mode"]
+    }
+  ],
+  "defaultProvider": "openai",
+  "defaultModel": "gpt-6.3-astra",
+  "subagents": {
+    "disableBuiltins": true,
+    "defaultExtensions": [],
+    "defaultInheritGlobalContext": false,
+    "agentOverrides": {
+      "dependency-resolver": {
+        "tools": ["read", "write", "edit", "grep", "find", "ls", "bash"]
+      },
+      "worker": {
+        "model": "openai/gpt-6.1-sol",
+        "tools": ["read", "write", "edit", "grep", "find", "ls", "bash", "codemode"]
+      },
+      "debug": {
+        "tools": ["read", "grep", "find", "ls", "bash", "write", "edit", "codemode"]
+      },
+      "scout": {
+        "tools": ["read", "grep", "find", "ls", "codemode"]
+      },
+      "reviewer": {
+        "tools": ["read", "grep", "find", "ls", "codemode"]
+      },
+      "security": {
+        "tools": ["read", "grep", "find", "ls"]
+      }
+    },
+    "modelScope": {
+      "enforce": true,
+      "strict": true,
+      "allow": [
+        "openai/gpt-6-luna",
+        "openai/gpt-6.3-astra",
+        "openai/gpt-6.1-sol",
+        "numes/dealignai/deepseek-v4.1-flash-uncensored-fp8"
+      ],
+      "agents": {
+        "scout": { "allow": ["openai/gpt-6-luna"] },
+        "dependency-resolver": { "allow": ["openai/gpt-6.3-astra"] },
+        "worker": { "allow": ["openai/gpt-6.1-sol"] },
+        "debug": { "allow": ["openai/gpt-6.3-astra"] },
+        "reviewer": { "allow": ["openai/gpt-6.3-astra"] },
+        "security": { "allow": ["numes/dealignai/deepseek-v4.1-flash-uncensored-fp8"] }
+      }
+    }
+  }
+}
