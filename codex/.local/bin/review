@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Open or focus a Neovim + Lazygit review in the calling tmux session."""
+import fcntl
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+
+def tmux(*args):
+    return subprocess.check_output(["tmux", *args], text=True, timeout=8).removesuffix("\n")
+
+
+def review():
+    source = os.environ.get("TMUX_PANE")
+    if not source or not os.environ.get("TMUX"):
+        raise SystemExit("Run review from inside tmux.")
+    session = tmux("display-message", "-p", "-t", source, "#{session_id}")
+    if not session.startswith("$"):
+        raise SystemExit("Cannot locate the calling tmux session.")
+    if len(sys.argv) == 3:
+        locate = [Path(__file__).resolve().with_name("wp"), "show", *sys.argv[1:]]
+    elif len(sys.argv) == 1:
+        locate = ["git", "rev-parse", "--show-toplevel"]
+    else:
+        raise SystemExit("Usage: review [SLUG WP1]")
+    root = os.path.realpath(subprocess.check_output(locate, text=True).removesuffix("\n"))
+    thread = os.environ.get("CODEX_THREAD_ID", "")
+    key = hashlib.sha256(os.fsencode(root)).hexdigest()
+    directory = root.replace("#", "##")  # tmux expands formats in -c
+    if directory.endswith(";"):
+        directory = directory[:-1] + r"\;"
+
+    def command(app):
+        path = shutil.which(app)
+        if not path:
+            raise SystemExit(f"Cannot find {app} on PATH.")
+        # Direct argv execution. Ignore stale Git overrides from the tmux server.
+        binding = []
+        if app == "nvim":
+            binding = ["NVIM_CODEX_THREAD=" + thread, "NVIM_CODEX_PACKAGE=" + " ".join(sys.argv[1:])]
+        return ["/usr/bin/env", "-u", "GIT_DIR", "-u", "GIT_WORK_TREE",
+                "-u", "GIT_COMMON_DIR", "-u", "GIT_INDEX_FILE",
+                "-u", "PI_ORCHESTRATOR_ID", "-u", "PI_ORCHESTRATOR_SOCKET",
+                *binding, os.path.abspath(path)]
+
+    windows = tmux("list-windows", "-t", session, "-F", "#{window_id} #{@review-root}")
+    window = next((row.split()[0] for row in windows.splitlines()
+                   if row.endswith(" " + key)), None)
+    if not window:
+        editor = command("nvim")
+        command("lazygit")  # Fail before creating a partial window.
+        window, identity = tmux("new-window", "-dP", "-t", session + ":",
+                                "-F", "#{window_id} #{pane_id}:#{pane_pid}",
+                                "-n", " ".join(["review", *sys.argv[1:]]), "-c", directory, *editor).split()
+        tmux("set-option", "-w", "-t", window, "@review-root", key)
+        tmux("set-option", "-w", "-t", window, "@review-nvim", identity)
+        tmux("set-option", "-w", "-t", window, "@review-thread", thread)
+    elif thread != tmux("show-options", "-wqv", "-t", window, "@review-thread"):
+        raise SystemExit("Review already open for another session. Close that review before changing the feedback target.")
+
+    # Pane IDs survive renames and reordering. A changed PID indicates a respawn.
+    panes = tmux("list-panes", "-t", window, "-F",
+                 "#{pane_id}:#{pane_pid} #{pane_dead}").splitlines()
+    live = {row.split()[0] for row in panes if row.endswith(" 0")}
+    roles = {}
+    for app in ("nvim", "lazygit"):
+        identity = tmux("show-options", "-wqv", "-t", window, "@review-" + app)
+        if identity in live:
+            roles[app] = identity.split(":")[0]
+
+    target = session + ":" + window
+    tmux("select-window", "-t", target)
+    if not roles:
+        raise SystemExit("Review panes were replaced. Focused the existing window for inspection.")
+    if len(roles) == 1:
+        # Keep the surviving pane and its state, even after a failed previous split.
+        missing = "lazygit" if "nvim" in roles else "nvim"
+        other = next(iter(roles.values()))
+        identity = tmux("split-window", "-hdP" if missing == "lazygit" else "-bhdP",
+                        "-t", other, "-F", "#{pane_id}:#{pane_pid}", "-c", directory,
+                        *command(missing))
+        tmux("set-option", "-w", "-t", window, "@review-" + missing, identity)
+        roles[missing] = identity.split(":")[0]
+    tmux("select-pane", "-t", roles["nvim"])
+
+
+if __name__ == "__main__":
+    try:
+        # Serialize lookup, creation and repair across calls to this script.
+        # The kernel releases the lock on exit, including abnormal termination.
+        with open(__file__, "rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            review()
+    except (OSError, subprocess.SubprocessError) as error:
+        sys.exit(f"review: {error}")

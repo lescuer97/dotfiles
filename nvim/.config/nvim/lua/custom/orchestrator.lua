@@ -114,7 +114,7 @@ local function ping(send, id, done)
 	send({ action = "orchestrator.ping", orchestratorId = id }, done)
 end
 
-local function capture(root, opts)
+function M.capture(root, opts)
 	local first, last = vim.fn.getpos("'<"), vim.fn.getpos("'>")
 	if opts.range == 0 or first[2] ~= opts.line1 or last[2] ~= opts.line2 then
 		return nil, "Use the current visual selection"
@@ -235,7 +235,7 @@ function M.setup(id, path, package_id)
 		end)
 	end, {})
 	api.nvim_create_user_command("OrchestratorComment", function(opts)
-		local message, err = capture(root, opts)
+		local message, err = M.capture(root, opts)
 		if not message then
 			return warn(err)
 		end
