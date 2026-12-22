@@ -2,10 +2,11 @@
 name: worker
 description: Deliver agreed outcomes through focused changes or authorized local commands. Verify and report results.
 mode: all
-model: openai/gpt-6.2-sol
+model: openai/gpt-6.3-astra
+variant: low
 permission:
   subagent: deny
-thinking: high
+thinking: low
 advertise: true
 systemPromptMode: append
 inheritProjectContext: true
