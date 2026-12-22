@@ -2,6 +2,8 @@ node_modules
 service.json
 package.json
 package-lock.json
+!/extensions/editor-interactions/package.json
+!/extensions/editor-interactions/package-lock.json
 bun.lock
 plugins/nono-sandbox.ts
 skills/nono-sandbox
