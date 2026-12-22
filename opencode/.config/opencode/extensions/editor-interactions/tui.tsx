@@ -1,17 +1,17 @@
 import { Buffer } from "node:buffer"
-import { execFile, execFileSync } from "node:child_process"
+import { execFile } from "node:child_process"
 import { hostname } from "node:os"
 import { isAbsolute } from "node:path"
 import { promisify } from "node:util"
 import { Plugin } from "@opencode/plugin/tui"
 import { MouseButton } from "@opentui/core"
-import { createComputed, createRoot, createSignal, Show } from "solid-js"
+import { createSignal, Show } from "solid-js"
+import { startQueue } from "./queue"
 
 const exec = promisify(execFile)
 const title = "Review changes"
 const reviewRootOption = "@opencode-review-root"
-const reviewTargetOption = "@opencode-target"
-const paneSessionOption = "@opencode-session"
+const reviewQueueOption = "@opencode-queue"
 
 function run(file: string, args: string[], cwd?: string) {
   return exec(file, args, { cwd, encoding: "utf8", timeout: 5000 }).then(({ stdout }) => stdout)
@@ -57,29 +57,18 @@ export default Plugin.define({
     let opening = false
     let disposed = false
 
-    function currentChat() {
+    function currentSessionID() {
       const route = context.ui.router.current()
       return route.type === "session" && /^[a-zA-Z0-9_-]+$/.test(route.sessionID)
-        ? `${route.sessionID} ${process.pid}`
-        : ""
+        ? route.sessionID
+        : undefined
     }
 
-    function publishChat(chat: string) {
-      if (!origin) return
-      try {
-        execFileSync("tmux", ["set-option", "-p", "-t", origin, paneSessionOption, chat], {
-          stdio: "ignore",
-          timeout: 1000,
-        })
-      } catch {
-        // The pane or server may have closed.
-      }
-    }
-
-    const stopPublishing = createRoot((dispose) => {
-      createComputed(() => publishChat(currentChat()))
-      return dispose
-    })
+    const queue = origin ? startQueue(async (sessionID, text, signal) => {
+      if (disposed || signal.aborted || sessionID !== currentSessionID()) return "unlinked"
+      const item = await context.client.session.prompt({ sessionID, text, resume: true, delivery: "queue" }, { signal })
+      if (item.sessionID !== sessionID || item.type !== "user" || item.delivery !== "queue" || !item.id) return "api"
+    }) : undefined
 
     function currentDirectory() {
       const location = context.location
@@ -134,7 +123,7 @@ export default Plugin.define({
       let failure = "Could not check the current worktree or tmux session."
       try {
         const directory = currentDirectory()
-        const chat = currentChat()
+        const chat = currentSessionID()
         const session = directory && await check(directory)
         const root = session && directory &&
           (await run("git", ["rev-parse", "--show-toplevel"], directory)).replace(/\n$/, "")
@@ -150,7 +139,7 @@ export default Plugin.define({
 
         if (disposed) return
         if (directory !== currentDirectory()) return showError("The active location changed. Try again.")
-        if (chat !== currentChat()) return showError("The active chat changed. Try again.")
+        if (chat !== currentSessionID()) return showError("The active chat changed. Try again.")
 
         if (!reviewTarget) {
           // tmux uses the invoking client's cwd for new panes. Keep the path out of tmux's format parser.
@@ -165,13 +154,13 @@ export default Plugin.define({
           failure = "Could not finish setting up the detached review window."
           await run("tmux", ["split-window", "-hd", "-t", reviewTarget, "env", "lazygit"], root)
           if (disposed) return
-          if (chat !== currentChat()) return showError("The active chat changed. Try again.")
+          if (chat !== currentSessionID()) return showError("The active chat changed. Try again.")
         }
 
         failure = "Could not link or focus the review window."
         await run("tmux", [
           "set-option", "-w", "-t", reviewTarget, reviewRootOption, marker,
-          ";", "set-option", "-w", "-t", reviewTarget, reviewTargetOption, origin && chat ? `${origin} ${chat}` : "",
+          ";", "set-option", "-w", "-t", reviewTarget, reviewQueueOption, chat && queue?.path ? `${chat} ${queue.path}` : "",
           ";", "select-window", "-t", reviewTarget,
         ])
       } catch {
@@ -233,10 +222,9 @@ export default Plugin.define({
     const timer = setInterval(() => void refresh(), 2000)
     return () => {
       disposed = true
+      queue?.dispose()
       clearInterval(timer)
       removeSlot()
-      stopPublishing()
-      publishChat("")
     }
   },
 })

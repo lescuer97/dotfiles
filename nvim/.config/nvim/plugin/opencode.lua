@@ -1,17 +1,13 @@
 local function warn(message)
-  vim.notify("OpenCodeSend: " .. message, vim.log.levels.WARN)
+  vim.notify("OpenCodeQueue: " .. message, vim.log.levels.WARN)
 end
 
-local function run(argv, stdin)
-  local ok, job = pcall(vim.system, argv, { stdin = stdin, timeout = 2000 })
+local function tmux(args)
+  local ok, job = pcall(vim.system, vim.list_extend({ "tmux" }, args), { timeout = 2000 })
   if ok then
     local result = job:wait()
     if result.code == 0 then return result.stdout end
   end
-end
-
-local function tmux(args, stdin)
-  return run(vim.list_extend({ "tmux" }, args), stdin)
 end
 
 local function unsafe(text)
@@ -52,43 +48,62 @@ local function reference(marker, first, last)
   return relative .. ":" .. first .. (first == last and "" or "-" .. last) .. "\n"
 end
 
-local function paste(pane, chat, tty, text)
-  local buffer = ("opencode-nvim-%d-%s"):format(vim.fn.getpid(), tostring(vim.uv.hrtime()))
-  if not tmux({ "load-buffer", "-b", buffer, "-" }, text) then
-    return warn("could not load the tmux paste buffer.")
+local queue_errors = {
+  unlinked = "linked chat has changed; reopen Review changes from that chat.",
+  invalid = "queue rejected the request.",
+  api = "OpenCode did not acknowledge the queue request; check the queue before trying again.",
+}
+
+local function enqueue(path, session_id, text)
+  local line = vim.json.encode({ sessionID = session_id, text = text }) .. "\n"
+  if #line > 16 * 1024 then return warn("message is too large to queue.") end
+
+  local channel, done
+  local no_ack = "no queue acknowledgement; check the queue before trying again."
+  local function finish(error)
+    if done then return end
+    done = true
+    if channel then pcall(vim.fn.chanclose, channel) end
+    if error then return warn(error) end
+    vim.notify("OpenCodeQueue: message queued.", vim.log.levels.INFO)
   end
 
-  -- -p only wraps input if the pane has enabled bracketed paste. Check in
-  -- tmux immediately before writing, and never fall back to unbracketed input.
-  local guard = "#{&&:#{==:#{pane_id}," .. pane .. "},#{==:#{@opencode-session}," .. chat
-    .. "},#{==:#{pane_tty},/dev/" .. tty .. "},#{==:#{pane_dead},0},#{==:#{pane_in_mode},0},#{==:#{bracket_paste_flag},1}}"
-  local command = "paste-buffer -dprS -b " .. buffer .. " -t " .. pane
-  local result = tmux({ "if-shell", "-F", "-t", pane, guard, command, "display-message -p blocked" })
-  if result ~= "" then
-    tmux({ "delete-buffer", "-b", buffer })
-    warn("linked chat is no longer ready for paste; reopen Review changes from that chat.")
+  local reply = ""
+  local connected, id = pcall(vim.fn.sockconnect, "pipe", path, {
+    on_data = function(_, data)
+      if done then return end
+      if #data == 1 and data[1] == "" then return finish(no_ack) end
+      reply = reply .. table.concat(data, "\n")
+      if #reply > 256 then return finish(no_ack) end
+      if not reply:find("\n", 1, true) then return end
+      local body = reply:match("^([^\n]+)\n$")
+      if not body then return finish(no_ack) end
+      local decoded, ack = pcall(vim.json.decode, body)
+      if not decoded or type(ack) ~= "table" then return finish(no_ack) end
+      if ack.ok == true then return finish() end
+      finish(queue_errors[ack.error] or no_ack)
+    end,
+  })
+  if not connected or id <= 0 then
+    return warn("queue socket is unavailable; reopen Review changes from the OpenCode chat.")
   end
+  channel = id
+  local sent, bytes = pcall(vim.fn.chansend, channel, line)
+  if not sent or bytes ~= #line then return finish(no_ack) end
+  vim.defer_fn(function() finish(no_ack) end, 7000)
 end
 
-local function send(first, last)
+local function queue(first, last)
   local server, source = vim.env.TMUX, vim.env.TMUX_PANE
-  local format = "#{@opencode-target}" .. (first and " #{@opencode-review-root}" or "")
+  local format = "#{@opencode-review-root} #{@opencode-queue}"
   local lookup = { "display-message", "-p", "-t", source, format }
   local link = server and source and source:match("^%%%d+$") and tmux(lookup) or ""
-  local pane, chat, pid, marker =
-    link:match("^(%%%d+) ([%w_-]+ (%d+))" .. (first and " ([%w_-]*)" or "") .. "\n$")
-  if not pane or pane == source then
+  local marker, session_id, path = link:match("^([%w_-]+) ([%w_-]+) ([^\n]*)\n$")
+  if not session_id then
     return warn("no linked chat; open Review changes from the OpenCode chat in tmux.")
   end
-  local process = tonumber(pid)
-  if not process or process < 1 or process > 2147483647 then
-    return warn("linked OpenCode process has exited; reopen Review changes from the chat.")
-  end
-
-  local target = tmux({ "display-message", "-p", "-t", pane, "#{@opencode-session} #{pane_tty}" })
-  local tty = target and target:match("^" .. vim.pesc(chat) .. " /dev/([%w/_%-]+)\n$")
-  if not tty then
-    return warn("linked chat has changed; reopen Review changes from that chat.")
+  if path:sub(1, 1) ~= "/" or unsafe(path) or #path > 103 then
+    return warn("queue socket is unavailable; reopen Review changes from the OpenCode chat.")
   end
 
   local text
@@ -100,29 +115,21 @@ local function send(first, last)
   vim.ui.input({ prompt = text and "OpenCode comment (optional): " or "OpenCode message: " }, function(message)
     if message == nil then return end
     if unsafe(message) then return warn("message contains unsafe control characters.") end
-    local draft = message:find("%S") and (text and message .. "\n" .. text or message) or text
-    if not draft then return end
+    local body = message:find("%S") and (text and message .. "\n" .. text or message) or text
+    if not body then return end
     if vim.env.TMUX ~= server or vim.env.TMUX_PANE ~= source or tmux(lookup) ~= link then
-      return warn("linked chat changed while composing; draft not pasted.")
+      return warn("linked chat changed while composing; nothing was queued.")
     end
-
-    -- tmux may report the wrapper, not the OpenCode process reading the tty.
-    local status = run({ "ps", "-p", pid, "-o", "tty=,pgid=,tpgid=,comm=" }) or ""
-    local device, group, foreground, executable = status:match("^%s*(%S+)%s+(%d+)%s+(%d+)%s+(.-)%s*$")
-    if not device or device:gsub("^/dev/", "") ~= tty or group ~= foreground or tonumber(group) < 1
-      or executable:match("[^/]+$") ~= "opencode" then
-      return warn("linked OpenCode process is not in the foreground of the target pane.")
-    end
-    paste(pane, chat, tty, draft)
+    enqueue(path, session_id, body)
   end)
 end
 
-vim.api.nvim_create_user_command("OpenCodeSend", function(cmd)
-  if cmd.range == 0 then return send() end
-  send(cmd.line1, cmd.line2)
-end, { range = true, desc = "Paste into the linked OpenCode draft" })
+vim.api.nvim_create_user_command("OpenCodeQueue", function(cmd)
+  if cmd.range == 0 then return queue() end
+  queue(cmd.line1, cmd.line2)
+end, { range = true, desc = "Queue a message in the linked OpenCode chat" })
 
-vim.keymap.set("n", "<leader>os", function() send() end, { desc = "Paste message into OpenCode draft" })
-vim.keymap.set("x", "<leader>os", function()
-  send(vim.fn.getpos("v")[2], vim.fn.getpos(".")[2])
-end, { desc = "Paste comment and file reference into OpenCode draft" })
+vim.keymap.set("n", "<leader>oq", function() queue() end, { desc = "Queue message in OpenCode" })
+vim.keymap.set("x", "<leader>oq", function()
+  queue(vim.fn.getpos("v")[2], vim.fn.getpos(".")[2])
+end, { desc = "Queue comment and file reference in OpenCode" })
