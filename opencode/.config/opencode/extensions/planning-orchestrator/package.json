@@ -7,6 +7,7 @@
   },
   "dependencies": {
     "@opencode/plugin": "2.6.6",
-    "simple-git": "4.3.0"
+    "simple-git": "4.3.0",
+    "zod": "4.6.7"
   }
 }
