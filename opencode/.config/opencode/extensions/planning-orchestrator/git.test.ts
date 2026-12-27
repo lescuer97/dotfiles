@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto"
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { test, type TestContext } from "node:test"
+import { type TestContext, test } from "node:test"
 import { checkout, createStage, integrateStage, taskCommits, taskHead } from "./git.ts"
 
 function git(cwd: string, ...args: string[]) {
@@ -28,11 +28,11 @@ async function fixture(t: TestContext) {
   git(root, "config", "commit.gpgsign", "false")
   const base = await commit(root, "base")
   const id = randomUUID()
-  const stage = { id, ...await createStage(root, "main", id) }
+  const stage = { id, ...(await createStage(root, "main", id)) }
   return { root, base, stage, path: stage.worktree_path }
 }
 
-test("lists task commits oldest first and fast-forwards only the verified head", async t => {
+test("lists task commits oldest first and fast-forwards only the verified head", async (t) => {
   const { root, base, stage, path } = await fixture(t)
   assert.equal(base, stage.base_commit)
   await mkdir(join(path, "nested"))
@@ -47,7 +47,7 @@ test("lists task commits oldest first and fast-forwards only the verified head",
   assert.equal(git(root, "rev-parse", "HEAD"), head)
 })
 
-test("a verified rewind cannot drop a recorded task tip or stage base", async t => {
+test("a verified rewind cannot drop a recorded task tip or stage base", async (t) => {
   const { root, stage, path, base } = await fixture(t)
   const first = await commit(path, "one")
   const tip = await commit(path, "two")
@@ -59,20 +59,26 @@ test("a verified rewind cannot drop a recorded task tip or stage base", async t 
   await assert.rejects(integrateStage(root, "main", recorded, verifiedHead), /recorded task tip/)
   assert.equal(git(root, "rev-parse", "HEAD"), base)
   await assert.rejects(taskHead(root, { ...stage, base_commit: tip }), /stage base/)
-  await assert.rejects(taskHead(root, { ...stage, tasks: [{ commits: ["--all"] }] }), /full commit hash/)
+  await assert.rejects(
+    taskHead(root, { ...stage, tasks: [{ commits: ["--all"] }] }),
+    /full commit hash/,
+  )
 })
 
-test("divergence requires intervention without changing either tip", async t => {
+test("divergence requires intervention without changing either tip", async (t) => {
   const { root, stage, path } = await fixture(t)
   const head = await commit(path, "stage")
   const target = await commit(root, "target")
   await assert.rejects(taskCommits(root, stage, target), /ancestor/)
-  await assert.rejects(integrateStage(root, "main", stage, head), /merge main into stage\/.*reverify/)
+  await assert.rejects(
+    integrateStage(root, "main", stage, head),
+    /merge main into stage\/.*reverify/,
+  )
   assert.equal(git(root, "rev-parse", "HEAD"), target)
   assert.equal(await taskHead(root, stage), head)
 })
 
-test("rejects forged refs, duplicate locations, dirty trees and wrong branches", async t => {
+test("rejects forged refs, duplicate locations, dirty trees and wrong branches", async (t) => {
   const { root, stage, path, base } = await fixture(t)
   await assert.rejects(createStage(root, "main", "../escape"))
   await assert.rejects(createStage(root, "main", stage.id), /already exists/)

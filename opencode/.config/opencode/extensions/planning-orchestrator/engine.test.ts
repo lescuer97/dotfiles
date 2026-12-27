@@ -6,146 +6,236 @@ import { join } from "node:path"
 import { test } from "node:test"
 import plugin from "./index.ts"
 
-test("owner dispatch, reload, review and integration", async t => {
+function git(directory: string, ...args: string[]) {
+  return execFileSync("git", args, { cwd: directory, encoding: "utf8" }).trim()
+}
+
+type Tool = { name: string; execute(args: unknown, call: unknown): Promise<{ content: string }> }
+type Runner = { tools: Map<string, Tool>; sessionID: string; cancel?: AbortController }
+
+async function call(runner: Runner, name: string, args = {}, agent = "build") {
+  const tool = runner.tools.get(name)
+  assert.ok(tool)
+  const result = await tool.execute(args, {
+    sessionID: runner.sessionID,
+    agent,
+    signal: (runner.cancel ?? new AbortController()).signal,
+  })
+  return JSON.parse(result.content)
+}
+
+function steer(runner: Runner, stage: { stage: string }) {
+  return call(runner, "task_steer", { ...stage, message: "again" })
+}
+
+test("owner dispatch, reload, review and integration", async (t) => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "planning-engine-")))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const directory = join(dir, "root")
   await mkdir(directory)
-  const git = (...args: string[]) => execFileSync("git", args, { cwd: directory, encoding: "utf8" }).trim()
-  git("init", "-qb", "main")
-  git("-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
-    "commit", "-qm", "base", "--allow-empty")
-  const verified_head = git("rev-parse", "HEAD")
+  git(directory, "init", "-qb", "main")
+  git(
+    directory,
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.com",
+    "-c",
+    "commit.gpgsign=false",
+    "commit",
+    "-qm",
+    "base",
+    "--allow-empty",
+  )
+  const verified_head = git(directory, "rev-parse", "HEAD")
   const sessions = new Map<string, Record<string, unknown>>()
-  const main = { id: "main", agent: "build", projectID: "repo", time: {},
-    metadata: { origin: "local" }, location: { directory, workspaceID: undefined as string | undefined },
+  const main = {
+    id: "main",
+    agent: "build",
+    projectID: "repo",
+    time: {},
+    metadata: { origin: "local" },
+    location: { directory, workspaceID: undefined as string | undefined },
     permissions: [
       { action: "*", resource: "*", effect: "allow" },
       { action: "edit", resource: "restricted/*", effect: "deny" },
       { action: "shell", resource: "*", effect: "ask" },
-    ] }
+    ],
+  }
   sessions.set(main.id, main)
   const prompts: string[] = []
   const notices: string[] = []
   const event = Promise.withResolvers<string>()
   const delivered = Promise.withResolvers<void>()
-  type Tool = { name: string, execute(args: unknown, call: unknown): Promise<{ content: string }> }
-  const tools = new Map<string, Tool>()
+  const runner: Runner = { tools: new Map(), sessionID: main.id }
   const permissions = new Map<string, string[]>()
-  let cancel: AbortController | undefined
   type Overview = (input: { sessionID: string }) => Promise<{ plan: unknown }>
   let overview!: Overview
   const ctx = {
     location: { directory, project: { id: "repo" } },
     session: {
       hook() {},
-      get: ({ sessionID }: { sessionID: string }) => sessions.get(sessionID),
+      get({ sessionID }: { sessionID: string }) {
+        return sessions.get(sessionID)
+      },
       create(input: { location: { directory: string } }) {
-        const info = { projectID: main.projectID, time: {}, ...input, id: String(sessions.size),
-          location: { ...input.location, workspaceID: undefined } }
+        const info = {
+          projectID: main.projectID,
+          time: {},
+          ...input,
+          id: String(sessions.size),
+          location: { ...input.location, workspaceID: undefined },
+        }
         sessions.set(info.id, info)
         return info
       },
-      async context() { return [] },
-      prompt({ text }: { text: string }) { prompts.push(text) },
-      synthetic({ text }: { text: string }) { notices.push(text) },
+      async context() {
+        return []
+      },
+      prompt({ text }: { text: string }) {
+        prompts.push(text)
+      },
+      synthetic({ text }: { text: string }) {
+        notices.push(text)
+      },
     },
-    permission: { assert({ action, resources }: { action: string, resources: string[] }) {
-      permissions.set(action, resources)
-      cancel?.abort()
-    } },
-    event: { async *subscribe({ signal }: { signal: AbortSignal }) {
-      const sessionID = await event.promise
-      if (signal.aborted) return
-      yield { type: "session.execution.succeeded", data: { sessionID } }
-      delivered.resolve()
-    } },
-    rpc: { register(_: unknown, handlers: { overview: Overview }) {
-      overview = handlers.overview
-      return { events: { emit() {} } }
-    } },
-    tool: { transform(fn: (editor: object) => void) { fn({ add(tool: Tool) { tools.set(tool.name, tool) } }) } },
+    permission: {
+      assert({ action, resources }: { action: string; resources: string[] }) {
+        permissions.set(action, resources)
+        runner.cancel?.abort()
+      },
+    },
+    event: {
+      async *subscribe({ signal }: { signal: AbortSignal }) {
+        const sessionID = await event.promise
+        if (signal.aborted) return
+        yield { type: "session.execution.succeeded", data: { sessionID } }
+        delivered.resolve()
+      },
+    },
+    rpc: {
+      register(_: unknown, handlers: { overview: Overview }) {
+        overview = handlers.overview
+        return { events: { emit() {} } }
+      },
+    },
+    tool: {
+      transform(fn: (editor: object) => void) {
+        fn({
+          add(tool: Tool) {
+            runner.tools.set(tool.name, tool)
+          },
+        })
+      },
+    },
   } as unknown as Parameters<typeof plugin.setup>[0]
-  const call = async (name: string, args = {}, agent = "build") => JSON.parse((await tools.get(name)!.execute(args,
-    { sessionID: main.id, agent, signal: (cancel ?? new AbortController()).signal })).content)
   const cleanup = await plugin.setup(ctx)
-  const draft = { title: "Verify", stages: [{ name: "WP1", description: "Inspect", scope: "repo",
-    contracts: "none", review: "check", blocked_by: [], tasks: [{ name: "T1", purpose: "verify",
-      instructions: "inspect only", done_when: "checked", checks: ["inspect"], blocked_by: [] }] }] }
-  await assert.rejects(call("plan_save", { draft }, "plan"), /Main agent/)
-  await assert.rejects(call("plan_save", { draft }, "custom"), /build/)
+  const draft = {
+    title: "Verify",
+    stages: [
+      {
+        name: "WP1",
+        description: "Inspect",
+        scope: "repo",
+        contracts: "none",
+        review: "check",
+        blocked_by: [],
+        tasks: [
+          {
+            name: "T1",
+            purpose: "verify",
+            instructions: "inspect only",
+            done_when: "checked",
+            checks: ["inspect"],
+            blocked_by: [],
+          },
+        ],
+      },
+    ],
+  }
+  await assert.rejects(call(runner, "plan_save", { draft }, "plan"), /Main agent/)
+  await assert.rejects(call(runner, "plan_save", { draft }, "custom"), /build/)
   main.location.workspaceID = "remote"
-  await assert.rejects(call("plan_save", { draft }), /local main/)
+  await assert.rejects(call(runner, "plan_save", { draft }), /local main/)
   main.location.workspaceID = undefined
   sessions.set(main.id, { ...main, metadata: { planningStage: "other" } })
-  await assert.rejects(call("plan_save", { draft }), /local main/)
+  await assert.rejects(call(runner, "plan_save", { draft }), /local main/)
   sessions.set(main.id, main)
-  assert.equal((await call("plan_save", { draft })).plan.revision, 1)
-  await assert.rejects(call("plan_save", { draft }), /revision/)
-  await call("plan_control", { action: "start" })
+  assert.equal((await call(runner, "plan_save", { draft })).plan.revision, 1)
+  await assert.rejects(call(runner, "plan_save", { draft }), /revision/)
+  await call(runner, "plan_control", { action: "start" })
   const stage = { stage: "WP1" }
-  cancel = new AbortController()
-  await assert.rejects(call("task_start", stage), { name: "AbortError" })
-  cancel = undefined
+  runner.cancel = new AbortController()
+  await assert.rejects(call(runner, "task_start", stage), { name: "AbortError" })
+  delete runner.cancel
   assert.equal(sessions.size, 1)
   assert.equal(prompts.length, 0)
-  const started = await call("task_start", stage)
+  const started = await call(runner, "task_start", stage)
   const sibling = join(dir, `root-stage-${started.plan.stages[0].id}`)
-  assert.deepEqual(new Set(permissions.get("task_start")), new Set([
-    directory, join(directory, ".planning-orchestrator.json"), join(directory, ".git"),
-    join(directory, ".git", "info", "exclude"), sibling,
-  ]))
+  assert.deepEqual(
+    new Set(permissions.get("task_start")),
+    new Set([
+      directory,
+      join(directory, ".planning-orchestrator.json"),
+      join(directory, ".git"),
+      join(directory, ".git", "info", "exclude"),
+      sibling,
+    ]),
+  )
   assert.match(prompts[0], /Do not delegate or commit/)
-  await assert.rejects(call("task_start", stage), /No ready/)
+  await assert.rejects(call(runner, "task_start", stage), /No ready/)
   const finish = { ...stage, verified_head, result: "checked" }
-  await assert.rejects(call("task_finish", finish), /idle/)
+  await assert.rejects(call(runner, "task_finish", finish), /idle/)
   await cleanup?.()
   const dispose = await plugin.setup(ctx)
-  assert.equal((await call("plan_read")).resume_required, true)
-  await assert.rejects(call("task_finish", finish), /resume/)
-  await call("plan_control", { action: "resume" })
-  const worker = sessions.get(started.plan.stages[0].tasks[0].session_id)!
-  const parent = sessions.get(started.plan.stages[0].session_id)!
-  assert.deepEqual(parent.permissions, [...main.permissions, { action: "*", resource: "*", effect: "deny" }])
+  assert.equal((await call(runner, "plan_read")).resume_required, true)
+  await assert.rejects(call(runner, "task_finish", finish), /resume/)
+  await call(runner, "plan_control", { action: "resume" })
+  const worker = sessions.get(started.plan.stages[0].tasks[0].session_id)
+  const parent = sessions.get(started.plan.stages[0].session_id)
+  assert.ok(worker && parent)
+  assert.deepEqual(parent.permissions, [
+    ...main.permissions,
+    { action: "*", resource: "*", effect: "deny" },
+  ])
   assert.deepEqual(worker.permissions, [
     { action: "edit", resource: "restricted/*", effect: "deny" },
     { action: "shell", resource: "*", effect: "ask" },
   ])
-  const steer = () => call("task_steer", { ...stage, message: "again" })
   const location = worker.location
   worker.location = { directory: started.plan.stages[0].worktree_path, workspaceID: "remote" }
-  await assert.rejects(steer(), /identity/)
+  await assert.rejects(steer(runner, stage), /identity/)
   worker.location = location
   worker.parentID = "unrelated"
-  await assert.rejects(call("task_steer", { ...stage, message: "again" }), /identity/)
+  await assert.rejects(steer(runner, stage), /identity/)
   worker.parentID = started.plan.stages[0].session_id
   for (const idle of [1, 2, 3]) {
     Object.assign(worker, { outcome: "failed", time: { idle } })
-    const retry = await steer()
+    const retry = await steer(runner, stage)
     assert.equal(retry.plan.stages[0].status, idle === 3 ? "NEEDS_MANUAL_INTERVENTION" : "ACTIVE")
   }
   assert.equal(prompts.length, 3)
-  await call("stage_resume", stage)
-  await steer()
+  await call(runner, "stage_resume", stage)
+  await steer(runner, stage)
   assert.equal(prompts.length, 4)
   worker.time = { idle: 4 }
-  assert.equal((await steer()).plan.stages[0].status, "NEEDS_MANUAL_INTERVENTION")
-  await call("stage_resume", stage)
-  await steer()
+  assert.equal((await steer(runner, stage)).plan.stages[0].status, "NEEDS_MANUAL_INTERVENTION")
+  await call(runner, "stage_resume", stage)
+  await steer(runner, stage)
   Object.assign(worker, { outcome: "succeeded", time: { idle: 5 } })
   event.resolve(started.plan.stages[0].tasks[0].session_id)
   await delivered.promise
   assert.equal(notices.length, 1)
   assert.match(notices[0], /simplify-diff/)
-  assert.equal((await call("plan_read")).plan.stages[0].tasks[0].status, "ACTIVE")
-  await assert.rejects(call("task_finish", finish), /no_changes/)
-  await call("task_finish", { ...finish, no_changes: true })
-  await call("plan_control", { action: "pause" })
-  await assert.rejects(call("stage_merge", { ...stage, verified_head }), /resume/)
-  await call("plan_control", { action: "resume" })
-  const completed = (await call("stage_merge", { ...stage, verified_head })).plan
+  assert.equal((await call(runner, "plan_read")).plan.stages[0].tasks[0].status, "ACTIVE")
+  await assert.rejects(call(runner, "task_finish", finish), /no_changes/)
+  await call(runner, "task_finish", { ...finish, no_changes: true })
+  await call(runner, "plan_control", { action: "pause" })
+  await assert.rejects(call(runner, "stage_merge", { ...stage, verified_head }), /resume/)
+  await call(runner, "plan_control", { action: "resume" })
+  const completed = (await call(runner, "stage_merge", { ...stage, verified_head })).plan
   assert.equal(completed.status, "COMPLETED")
-  assert.equal((await call("plan_read")).plan, null)
+  assert.equal((await call(runner, "plan_read")).plan, null)
   assert.deepEqual((await overview({ sessionID: main.id })).plan, completed)
   assert.ok(permissions.get("stage_merge")?.includes(sibling))
   assert.equal(prompts.length, 5)

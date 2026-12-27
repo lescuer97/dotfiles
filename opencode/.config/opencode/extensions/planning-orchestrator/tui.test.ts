@@ -7,13 +7,20 @@ const { overview } = Planning.methods
 test("overview strips server-only fields while preserving navigation targets", () => {
   const task = { name: "Test", purpose: "Verify", status: "ACTIVE", session_id: "child" }
   const stage = {
-    name: "Build", description: "Implement", status: "ACTIVE",
-    session_id: "root", worktree_path: "/work", tasks: [task],
+    name: "Build",
+    description: "Implement",
+    status: "ACTIVE",
+    session_id: "root",
+    worktree_path: "/work",
+    tasks: [task],
   }
   const plan = { title: "Plan", status: "ACTIVE", stages: [stage] }
-  assert.deepEqual(overview.output.parse({
-    plan: { ...plan, id: "p", stages: [{ ...stage, id: "s", tasks: [{ ...task, id: "t" }] }] },
-  }), { plan })
+  assert.deepEqual(
+    overview.output.parse({
+      plan: { ...plan, id: "p", stages: [{ ...stage, id: "s", tasks: [{ ...task, id: "t" }] }] },
+    }),
+    { plan },
+  )
   assert.deepEqual(overview.output.parse({ plan: null }), { plan: null })
 })
 

@@ -2,6 +2,10 @@
 
 Private proof of concept. Activation verified locally with OpenCode 2.6.7. Use Build as the main agent and configure a `worker` agent. On a fresh checkout, run `npm ci --ignore-scripts`, `npm test` and `npm run typecheck` in this extension directory.
 
+Run `npm run lint` for Oxlint alone or `npm run check` for Oxlint and a read-only Biome formatting check. `npm run format` rewrites formatting with Biome. `npm run fix` applies safe Oxlint fixes before formatting.
+
+Oxlint reports correctness violations as errors and fails on warnings. It uses `oxlint-tsgolint` for type-aware rules. Checks cover `.ts` and `.tsx`, including promise handling (except `node:test` test registration), exhaustive switches, type imports and null safety. Limit nesting depth to 3, parameters to 4, complexity to 12 and functions to 60 lines (excluding blank and comment-only lines; tests are exempt from the function length limit).
+
 The Node 24 test environment produces an npm engine warning: `@opentui/core` requires Node ≥26.4 or Bun ≥1.3.14. OpenCode hosts the live TUI.
 
 This directory's `opencode.json` loads `./` for development. To opt in from a sibling project of `dotfiles`, append the extension directory to that project's `opencode.json` plugins. Adjust the path relative to the config file; no global changes are needed.
