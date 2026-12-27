@@ -1,0 +1,199 @@
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { type TestContext, test } from "node:test"
+import {
+  type Draft,
+  DraftSchema,
+  FileSchema,
+  newPlan,
+  nextTask,
+  PlanSchema,
+  PlanStore,
+  readyStages,
+  revisePlan,
+} from "./plan.ts"
+
+function draft(): Draft {
+  return {
+    title: "Test",
+    stages: [1, 2].map((n) => ({
+      name: `WP${n}`,
+      description: "stage",
+      scope: "scope",
+      contracts: "contracts",
+      review: "manual",
+      blocked_by: [],
+      tasks: [
+        {
+          name: `T${n}`,
+          purpose: "test",
+          instructions: "run",
+          done_when: "green",
+          checks: [],
+          blocked_by: n === 2 ? ["T1"] : [],
+        },
+      ],
+    })),
+  }
+}
+
+test("authored fields reject blank text but allow manual checks", () => {
+  const input = draft()
+  DraftSchema.parse(input)
+  assert.throws(() => DraftSchema.parse({ ...input, title: " \t\n" }))
+  input.stages[0].tasks[0].checks.push(" ")
+  assert.throws(() => DraftSchema.parse(input))
+})
+
+test("active pointer identifies the sole unfinished plan, never history", () => {
+  const current = newPlan(draft(), "session", "main")
+  const other = newPlan(draft(), "other", "main")
+  const file = { schema_version: 1, active_plan_id: current.id, plans: [current, other] }
+  assert.throws(() => FileSchema.parse(file))
+  other.status = "CANCELLED"
+  for (const status of ["DRAFT", "ACTIVE", "PAUSED"] as const) {
+    current.status = status
+    FileSchema.parse(file)
+    assert.throws(() => FileSchema.parse({ ...file, active_plan_id: null }))
+    assert.throws(() => FileSchema.parse({ ...file, active_plan_id: other.id }))
+  }
+  current.status = "COMPLETED"
+  assert.throws(() => FileSchema.parse(file))
+  FileSchema.parse({ ...file, active_plan_id: null })
+})
+
+test("derives stage barriers and schedules only ready work", () => {
+  const plan = newPlan(draft(), "session", "main")
+  const [a, b] = plan.stages
+  assert.deepEqual(b.blocked_by, [a.id])
+  assert.deepEqual(b.tasks[0].blocked_by, [a.tasks[0].id])
+  assert.deepEqual(readyStages(plan), [])
+  plan.status = "ACTIVE"
+  assert.deepEqual(readyStages(plan), [a])
+  a.status = "ACTIVE"
+  assert.equal(nextTask(plan, a), a.tasks[0])
+  a.tasks[0].status = "ACTIVE"
+  assert.equal(nextTask(plan, a), undefined)
+  a.tasks[0].status = "DONE"
+  a.status = "DONE"
+  assert.deepEqual(readyStages(plan), [])
+  a.status = "MERGED"
+  assert.deepEqual(readyStages(plan), [b])
+  b.status = "ACTIVE"
+  assert.equal(nextTask(plan, b), b.tasks[0])
+})
+
+test("validates a deep dependency chain without growing the call stack", () => {
+  const stage = draft().stages[0]
+  const [task] = stage.tasks
+  const length = 12000
+  stage.tasks = Array.from({ length }, (_, i) => ({
+    ...task,
+    name: `T${i + 1}`,
+    blocked_by: i + 1 < length ? [`T${i + 2}`] : [],
+  }))
+  const input = { title: "Chain", stages: [stage] }
+  assert.ok(DraftSchema.safeParse(input).success)
+  stage.tasks[length - 1].blocked_by.push("T1")
+  assert.equal(DraftSchema.safeParse(input).success, false)
+})
+
+test("rejects duplicate names, missing refs, cycles and missing persisted barriers", () => {
+  const input = draft()
+  input.stages[0].blocked_by.push("WP2")
+  assert.throws(() => DraftSchema.parse(input))
+  input.stages[0].blocked_by = []
+  input.stages[1].tasks[0].name = "T1"
+  assert.throws(() => DraftSchema.parse(input))
+  input.stages[1].tasks[0].name = "T2"
+  input.stages[1].tasks[0].blocked_by = ["T3"]
+  assert.throws(() => DraftSchema.parse(input))
+  const plan = newPlan(draft(), "session", "main")
+  plan.stages[1].blocked_by = []
+  assert.throws(() => PlanSchema.parse(plan))
+  plan.stages[1].blocked_by = [plan.stages[0].id]
+  plan.stages[0].blocked_by = [plan.stages[1].id]
+  assert.throws(() => PlanSchema.parse(plan))
+})
+
+test("revision preserves execution state and protects started work", () => {
+  const input = draft()
+  const plan = newPlan(input, "session", "main")
+  const first = plan.stages[0]
+  first.status = "ACTIVE"
+  first.tasks[0].status = "ACTIVE"
+  first.tasks[0].attempts = 1
+  input.stages[1].tasks[0].instructions = "changed"
+  const revised = revisePlan(plan, input)
+  assert.deepEqual(revised.stages[0], first)
+  assert.equal(revised.stages[1].tasks[0].id, plan.stages[1].tasks[0].id)
+  assert.equal(revised.stages[1].tasks[0].instructions, "changed")
+  input.stages[0].tasks[0].checks.push("test")
+  assert.throws(() => revisePlan(plan, input), /T1/)
+  first.status = "MERGED"
+  assert.throws(() => revisePlan(plan, input), /WP1/)
+})
+
+function git(root: string, ...args: string[]) {
+  return execFileSync("git", args, { cwd: root, encoding: "utf8" })
+}
+
+async function repo(t: TestContext) {
+  const root = await mkdtemp(join(tmpdir(), "plan-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  git(root, "init", "-q")
+  return { root, store: new PlanStore(root), path: join(root, ".planning-orchestrator.json") }
+}
+
+test("read is inert; updates serialize across stores, validate and exclude once", async (t) => {
+  const { root, store, path } = await repo(t)
+  assert.deepEqual((await store.read()).plans, [])
+  await assert.rejects(stat(path), { code: "ENOENT" })
+  await store.update((file) => {
+    const plan = newPlan(draft(), "session", "main")
+    file.plans.push(plan)
+    file.active_plan_id = plan.id
+  })
+  const revisions = await Promise.all(
+    [store, new PlanStore(root)].map((s) => s.update(async (file) => ++file.plans[0].revision)),
+  )
+  assert.deepEqual(
+    revisions.sort((a, b) => a - b),
+    [2, 3],
+  )
+  assert.equal((await stat(path)).mode & 0o777, 0o600)
+  assert.equal(git(root, "status", "--porcelain"), "")
+  const exclude = await readFile(join(root, ".git/info/exclude"), "utf8")
+  assert.equal(
+    exclude.split("\n").filter((line) => line === "/.planning-orchestrator.json").length,
+    1,
+  )
+  assert.equal(
+    exclude.split("\n").filter((line) => line === "/.planning-orchestrator.json.*.tmp").length,
+    1,
+  )
+  git(root, "check-ignore", "-q", "--", ".planning-orchestrator.json.crash.tmp")
+  const before = await readFile(path, "utf8")
+  await assert.rejects(store.update((file) => file.plans.push(file.plans[0])))
+  assert.equal(await readFile(path, "utf8"), before)
+  assert.equal((await store.read()).plans[0].revision, 3)
+})
+
+test("refuses symlink and tracked state", async (t) => {
+  const { store, path, root } = await repo(t)
+  await symlink("missing", path)
+  await assert.rejects(
+    store.update(() => {}),
+    { code: "ELOOP" },
+  )
+  await rm(path)
+  await writeFile(path, "{}")
+  git(root, "add", "-f", "--", ".planning-orchestrator.json")
+  await assert.rejects(
+    store.update(() => {}),
+    /tracked/,
+  )
+})

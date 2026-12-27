@@ -1,0 +1,390 @@
+import { execFile } from "node:child_process"
+import { randomUUID } from "node:crypto"
+import { constants, mkdir, open, rename, rmdir, unlink } from "node:fs/promises"
+import { dirname, resolve } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
+import { isDeepStrictEqual, promisify } from "node:util"
+import { z } from "zod"
+
+const id = z.uuidv4()
+const text = z.string()
+const authored = text.regex(/\S/, "Must contain non-whitespace text")
+const optional = text.optional()
+const stageName = text.regex(/^WP[1-9]\d*$/)
+const taskName = text.regex(/^T[1-9]\d*$/)
+const taskDraft = z.strictObject({
+  name: taskName,
+  purpose: authored,
+  instructions: authored,
+  done_when: authored,
+  checks: z.array(authored),
+  blocked_by: z.array(taskName),
+})
+const stageDraft = z.strictObject({
+  name: stageName,
+  description: authored,
+  scope: authored,
+  contracts: authored,
+  review: authored,
+  blocked_by: z.array(stageName),
+  tasks: z.array(taskDraft).min(1),
+})
+const draft = z.strictObject({
+  title: authored,
+  description: authored.optional(),
+  stages: z.array(stageDraft).min(1),
+})
+export type Draft = z.infer<typeof draft>
+
+export const StatusSchema = z.enum(["DONE", "ACTIVE", "NOT_STARTED"])
+export const TaskSchema = taskDraft.extend({
+  id,
+  status: StatusSchema,
+  blocked_by: z.array(id),
+  attempts: z.int().nonnegative().default(0),
+  commits: z.array(text).default([]),
+  session_id: optional,
+  base_commit: optional,
+  result: optional,
+})
+export type Task = z.infer<typeof TaskSchema>
+
+export const StageSchema = stageDraft.extend({
+  id,
+  blocked_by: z.array(id),
+  tasks: z.array(TaskSchema).min(1),
+  status: z.enum([
+    "NOT_STARTED",
+    "ACTIVE",
+    "NEEDS_INTERVENTION",
+    "NEEDS_MANUAL_INTERVENTION",
+    "DONE",
+    "MERGED",
+  ]),
+  worktree_path: text.trim().min(1).optional(),
+  branch: optional,
+  session_id: optional,
+  base_commit: optional,
+  merge_commit: optional,
+  issue: optional,
+})
+export type Stage = z.infer<typeof StageSchema>
+
+const plan = draft.extend({
+  id,
+  stages: z.array(StageSchema).min(1),
+  created_at: z.int(),
+  modified_at: z.int(),
+  revision: z.int().nonnegative(),
+  session_id: text,
+  target_branch: text,
+  status: z.enum(["DRAFT", "ACTIVE", "PAUSED", "COMPLETED", "CANCELLED"]),
+})
+export type Plan = z.infer<typeof plan>
+
+function acyclic(edges: Map<string, Set<string>>) {
+  const incoming = new Map<string, number>()
+  for (const deps of edges.values()) {
+    for (const dep of deps) {
+      if (!edges.has(dep)) return false
+      incoming.set(dep, (incoming.get(dep) ?? 0) + 1)
+    }
+  }
+  const queue = [...edges.keys()].filter((name) => !incoming.has(name))
+  for (const name of queue) {
+    for (const dep of edges.get(name) ?? []) {
+      const count = (incoming.get(dep) ?? 0) - 1
+      incoming.set(dep, count)
+      if (count === 0) queue.push(dep)
+    }
+  }
+  return queue.length === edges.size
+}
+
+function key(node: { name: string; id?: string }) {
+  return node.id ?? node.name
+}
+
+function validGraph(value: Draft | Plan) {
+  const names = new Set<string>()
+  const stages = new Map<string, Set<string>>()
+  const tasks = new Map<string, Set<string>>()
+  const owners = new Map<string, string>()
+  for (const stage of value.stages) {
+    for (const node of [stage, ...stage.tasks]) {
+      if (names.has(node.name) || new Set(node.blocked_by).size !== node.blocked_by.length)
+        return false
+      names.add(node.name)
+      if ("id" in value && value.id === key(node)) return false
+      if (stages.has(key(node)) || tasks.has(key(node))) return false
+      const deps = new Set(node.blocked_by)
+      if ("tasks" in node) stages.set(key(node), deps)
+      else {
+        tasks.set(key(node), deps)
+        owners.set(key(node), key(stage))
+      }
+    }
+  }
+  return validDependencies(stages, tasks, owners, "id" in value)
+}
+
+function validDependencies(
+  stages: Map<string, Set<string>>,
+  tasks: Map<string, Set<string>>,
+  owners: Map<string, string>,
+  persisted: boolean,
+) {
+  for (const [task, deps] of tasks) {
+    const owner = owners.get(task)
+    if (!owner) return false
+    const blockers = stages.get(owner)
+    if (!blockers) return false
+    for (const dep of deps) {
+      const other = owners.get(dep)
+      if (!other) return false
+      if (other === owner) continue
+      if (persisted && !blockers.has(other)) return false
+      blockers.add(other)
+    }
+  }
+  return acyclic(tasks) && acyclic(stages)
+}
+
+const graphError = "Duplicate name, ID or blocker, invalid dependency or cycle"
+export const DraftSchema = draft.refine(validGraph, graphError)
+export const PlanSchema = plan.refine(validGraph, graphError)
+export const FileSchema = z
+  .strictObject({
+    schema_version: z.literal(1),
+    active_plan_id: id.nullable(),
+    plans: z.array(PlanSchema),
+  })
+  .refine((file) => {
+    const ids = file.plans.flatMap((p) => [
+      p.id,
+      ...p.stages.flatMap((s) => [s.id, ...s.tasks.map((t) => t.id)]),
+    ])
+    return new Set(ids).size === ids.length
+  }, "Duplicate ID")
+  .refine((file) => {
+    const unfinished = file.plans.filter(
+      (p) => p.status !== "COMPLETED" && p.status !== "CANCELLED",
+    )
+    return unfinished.length <= 1 && file.active_plan_id === (unfinished[0]?.id ?? null)
+  }, "Only one unfinished plan is allowed; active_plan_id must identify it or be null when none remain")
+export type PlanFile = z.infer<typeof FileSchema>
+
+function lookup(ids: Map<string, string>, name: string) {
+  const id = ids.get(name)
+  if (!id) throw new Error(`Unknown plan item: ${name}`)
+  return id
+}
+
+function buildStages(input: Draft, previous: Stage[]): Stage[] {
+  const oldStages = new Map(previous.map((s) => [s.name, s]))
+  const oldTasks = new Map(previous.flatMap((s) => s.tasks).map((t) => [t.name, t]))
+  const ids = new Map<string, string>()
+  const owners = new Map<string, string>()
+  for (const stage of input.stages) {
+    ids.set(stage.name, oldStages.get(stage.name)?.id ?? randomUUID())
+    for (const task of stage.tasks) {
+      ids.set(task.name, oldTasks.get(task.name)?.id ?? randomUUID())
+      owners.set(task.name, stage.name)
+    }
+  }
+  return input.stages.map((stage) => {
+    const blockers = new Set(stage.blocked_by)
+    const tasks = stage.tasks.map((task) => {
+      for (const name of task.blocked_by) {
+        const owner = owners.get(name)
+        if (!owner) throw new Error(`Unknown task: ${name}`)
+        if (owner !== stage.name) blockers.add(owner)
+      }
+      return TaskSchema.parse({
+        status: "NOT_STARTED",
+        ...oldTasks.get(task.name),
+        ...task,
+        id: lookup(ids, task.name),
+        blocked_by: task.blocked_by.map((name) => lookup(ids, name)),
+      })
+    })
+    return StageSchema.parse({
+      status: "NOT_STARTED",
+      ...oldStages.get(stage.name),
+      ...stage,
+      id: lookup(ids, stage.name),
+      tasks,
+      blocked_by: [...blockers].map((name) => lookup(ids, name)),
+    })
+  })
+}
+
+export function newPlan(input: Draft, sessionID: string, branch: string): Plan {
+  const now = Math.floor(Date.now() / 1000)
+  return PlanSchema.parse({
+    ...input,
+    stages: buildStages(input, []),
+    id: randomUUID(),
+    status: "DRAFT",
+    created_at: now,
+    modified_at: now,
+    revision: 1,
+    session_id: sessionID,
+    target_branch: branch,
+  })
+}
+
+export function revisePlan(plan: Plan, input: Draft): Plan {
+  const stages = buildStages(input, plan.stages)
+  for (const old of plan.stages) {
+    const next = stages.find((s) => s.id === old.id)
+    checkStageRevision(old, next)
+    for (const task of old.tasks) {
+      if (task.status === "NOT_STARTED" && !task.attempts && !task.commits.length) continue
+      if (
+        !isDeepStrictEqual(
+          task,
+          next?.tasks.find((t) => t.id === task.id),
+        )
+      ) {
+        throw new Error(`Cannot change started task ${task.name}`)
+      }
+    }
+  }
+  return PlanSchema.parse({ ...plan, title: input.title, description: input.description, stages })
+}
+
+export function readyStages(plan: Plan): Stage[] {
+  if (plan.status !== "ACTIVE") return []
+  const merged = new Set(plan.stages.filter((s) => s.status === "MERGED").map((s) => s.id))
+  return plan.stages.filter(
+    (s) => s.status === "NOT_STARTED" && s.blocked_by.every((id) => merged.has(id)),
+  )
+}
+
+export function nextTask(plan: Plan, stage: Stage): Task | undefined {
+  if (
+    plan.status !== "ACTIVE" ||
+    stage.status !== "ACTIVE" ||
+    stage.tasks.some((t) => t.status === "ACTIVE")
+  )
+    return
+  const done = new Set(
+    plan.stages
+      .filter((s) => s.id === stage.id || s.status === "MERGED")
+      .flatMap((s) => s.tasks.filter((t) => t.status === "DONE").map((t) => t.id)),
+  )
+  return stage.tasks.find(
+    (t) => t.status === "NOT_STARTED" && t.blocked_by.every((id) => done.has(id)),
+  )
+}
+
+const git = promisify(execFile)
+const filename = ".planning-orchestrator.json"
+const rules = [`/${filename}`, `/${filename}.*.tmp`]
+
+export class PlanStore {
+  private root: string
+  private path: string
+
+  constructor(root: string) {
+    this.root = resolve(root)
+    this.path = resolve(root, filename)
+  }
+
+  private async git(...args: string[]) {
+    return (await git("git", args, { cwd: this.root })).stdout.trimEnd()
+  }
+
+  async read(): Promise<PlanFile> {
+    if (await this.git("ls-files", "--cached", "--", filename))
+      throw new Error(`${filename} is tracked`)
+    const handle = await open(this.path, constants.O_RDONLY | constants.O_NOFOLLOW).catch(
+      (error) => {
+        if (error.code !== "ENOENT") throw error
+      },
+    )
+    if (!handle) return { schema_version: 1, active_plan_id: null, plans: [] }
+    try {
+      return FileSchema.parse(JSON.parse(await handle.readFile("utf8")))
+    } finally {
+      await handle.close()
+    }
+  }
+
+  private async exclude(path: string, temp: string) {
+    await mkdir(dirname(path), { recursive: true })
+    const handle = await open(
+      path,
+      constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW,
+    )
+    try {
+      const content = await handle.readFile("utf8")
+      const lines = content.split(/\r?\n/)
+      const missing = rules.filter((rule) => !lines.includes(rule))
+      if (missing.length) {
+        await handle.writeFile(
+          `${content && !content.endsWith("\n") ? "\n" : ""}${missing.join("\n")}\n`,
+        )
+      }
+    } finally {
+      await handle.close()
+    }
+    await this.git("check-ignore", "-q", "--", filename)
+    await this.git("check-ignore", "-q", "--", temp)
+  }
+
+  async update<T>(fn: (file: PlanFile) => T | Promise<T>): Promise<T> {
+    const exclude = resolve(this.root, await this.git("rev-parse", "--git-path", "info/exclude"))
+    const lock = resolve(dirname(exclude), "..", "planning-orchestrator.lock")
+    const deadline = Date.now() + 15000
+    while (true) {
+      try {
+        await mkdir(lock)
+        break
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+        if (Date.now() >= deadline) {
+          throw new Error(
+            `Timed out waiting for ${lock}. If no writer is running, remove the stale lock directory.`,
+            { cause: error },
+          )
+        }
+        await delay(25)
+      }
+    }
+    try {
+      const file = await this.read()
+      const result = await fn(file)
+      const validated = FileSchema.parse(file)
+      const tempName = `${filename}.${randomUUID()}.tmp`
+      await this.exclude(exclude, tempName)
+      const data = `${JSON.stringify(validated, null, 2)}\n`
+      const temp = resolve(this.root, tempName)
+      const handle = await open(temp, "wx", 0o600)
+      try {
+        try {
+          await handle.writeFile(data)
+        } finally {
+          await handle.close()
+        }
+        await rename(temp, this.path)
+      } catch (error) {
+        await unlink(temp)
+        throw error
+      }
+      return result
+    } finally {
+      await rmdir(lock)
+    }
+  }
+}
+
+function checkStageRevision(old: Stage, next: Stage | undefined) {
+  if (old.status !== "NOT_STARTED") {
+    const frozen = old.status === "DONE" || old.status === "MERGED"
+    if (!next || !isDeepStrictEqual(old, frozen ? next : { ...next, tasks: old.tasks })) {
+      throw new Error(`Cannot change started stage ${old.name}`)
+    }
+  }
+}

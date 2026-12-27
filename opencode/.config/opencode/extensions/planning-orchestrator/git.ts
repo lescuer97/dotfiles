@@ -1,0 +1,149 @@
+import { lstat, realpath } from "node:fs/promises"
+import { basename, dirname, join } from "node:path"
+import { simpleGit } from "simple-git"
+import { z } from "zod"
+
+export type StageRef = {
+  id: string
+  worktree_path?: string
+  branch?: string
+  base_commit?: string
+  tasks?: readonly { commits: readonly string[] }[]
+}
+
+async function git(directory: string, ...args: string[]) {
+  return (await simpleGit(directory).raw(args)).replace(/\n$/, "")
+}
+
+export async function checkout(directory: string) {
+  const root = await realpath(await git(directory, "rev-parse", "--show-toplevel"))
+  const ref = await git(root, "symbolic-ref", "-q", "HEAD")
+  if (!ref.startsWith("refs/heads/")) throw new Error("Expected a checked-out local branch")
+  return { root, branch: ref.slice("refs/heads/".length) }
+}
+
+async function gitDirectory(root: string): Promise<string> {
+  return realpath(await git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+}
+
+function stageLocation(root: string, stageId: string) {
+  const id = z.uuidv4().parse(stageId).toLowerCase()
+  return {
+    worktree_path: join(dirname(root), `${basename(root)}-stage-${id}`),
+    branch: `stage/${id}`,
+  }
+}
+
+export async function approvalPaths(directory: string, stageId?: string): Promise<string[]> {
+  const root = await realpath(directory)
+  const paths = [
+    root,
+    join(root, ".planning-orchestrator.json"),
+    await git(root, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"),
+    await gitDirectory(root),
+  ]
+  if (stageId !== undefined) paths.push(stageLocation(root, stageId).worktree_path)
+  return paths
+}
+
+async function cleanHead(path: string, expected: string) {
+  const { root, branch } = await checkout(path)
+  if (root !== path || branch !== expected)
+    throw new Error(`Expected ${expected} checked out at ${path}`)
+  if (
+    await git(root, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
+  ) {
+    throw new Error(`Expected a clean worktree at ${path}`)
+  }
+  return git(root, "rev-parse", "--verify", "HEAD")
+}
+
+export async function createStage(directory: string, targetBranch: string, stageId: string) {
+  const root = await realpath(directory)
+  const { worktree_path, branch } = stageLocation(root, stageId)
+  const base_commit = await cleanHead(root, targetBranch)
+  const existing = await lstat(worktree_path).catch((error) => {
+    if (error.code !== "ENOENT") throw error
+  })
+  if (existing) throw new Error(`Stage path already exists: ${worktree_path}`)
+  await git(root, "worktree", "add", "-b", branch, "--", worktree_path, base_commit)
+  return { worktree_path, branch, base_commit }
+}
+
+export async function taskHead(directory: string, stage: StageRef): Promise<string> {
+  const root = await realpath(directory)
+  const { worktree_path, branch } = stageLocation(root, stage.id)
+  if (stage.worktree_path !== worktree_path || stage.branch !== branch) {
+    throw new Error("Invalid stage path or branch")
+  }
+  const records = await git(root, "worktree", "list", "--porcelain", "-z")
+  const registered = records
+    .split("\0\0")
+    .some(
+      (record) =>
+        record.startsWith(`worktree ${worktree_path}\0`) &&
+        record.split("\0").includes(`branch refs/heads/${branch}`),
+    )
+  if (!registered) throw new Error("Stage is not a registered worktree on the expected branch")
+  // A stale registration can outlive a directory replaced by another repository.
+  if ((await gitDirectory(root)) !== (await gitDirectory(worktree_path))) {
+    throw new Error("Stage belongs to a different repository")
+  }
+  const head = await cleanHead(worktree_path, branch)
+  const required = new Set<string>()
+  if (stage.base_commit !== undefined) required.add(stage.base_commit)
+  for (const { commits } of stage.tasks ?? []) {
+    if (commits.length) required.add(commits[commits.length - 1])
+  }
+  required.delete(head)
+  for (const hash of required) checkHash(hash, head)
+  // HEAD alone must cover the history of every recorded tip.
+  if (
+    required.size &&
+    (await git(root, "merge-base", "--independent", head, ...required)) !== head
+  ) {
+    throw new Error("Stage HEAD no longer contains the stage base or a recorded task tip")
+  }
+  return head
+}
+
+function checkHash(hash: string, head: string) {
+  if (typeof hash !== "string" || hash.length !== head.length || !/^[a-f0-9]+$/.test(hash)) {
+    throw new Error("Expected a full commit hash")
+  }
+}
+
+async function requireAncestor(root: string, base: string, head: string, message: string) {
+  checkHash(base, head)
+  const common = await git(root, "merge-base", base, head).catch(() => undefined)
+  if (common !== base) throw new Error(message)
+}
+
+export async function taskCommits(root: string, stage: StageRef, base: string): Promise<string[]> {
+  const head = await taskHead(root, stage)
+  await requireAncestor(root, base, head, "Task base is not an ancestor of stage HEAD")
+  const commits = await git(root, "rev-list", "--reverse", "--date-order", `${base}..${head}`)
+  return commits ? commits.split("\n") : []
+}
+
+export async function integrateStage(
+  directory: string,
+  targetBranch: string,
+  stage: StageRef,
+  verifiedHead: string,
+): Promise<string> {
+  const root = await realpath(directory)
+  const target = await cleanHead(root, targetBranch)
+  const head = await taskHead(root, stage)
+  if (head !== verifiedHead) throw new Error("Stage HEAD changed; reverify before integration")
+  await requireAncestor(
+    root,
+    target,
+    head,
+    `Cannot fast-forward. Main agent must merge ${targetBranch} into ${stage.branch}, then reverify the stage.`,
+  )
+  await git(root, "merge", "--ff-only", "--no-squash", "--no-overwrite-ignore", head)
+  const result = await cleanHead(root, targetBranch)
+  if (result !== head) throw new Error("Target HEAD does not match verified stage HEAD")
+  return result
+}
