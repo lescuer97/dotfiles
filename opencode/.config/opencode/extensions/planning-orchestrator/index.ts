@@ -31,6 +31,29 @@ const verified_head = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
 const review =
   "Main agent: independently inspect the diff, run /simplify-diff, run approved checks and confirm evidence, then /incremental-commits directly in the stage worktree before task_finish. Never bypass user approval."
 
+function actions(plan?: Plan) {
+  const stages = plan?.status === "ACTIVE" ? plan.stages : []
+  const tasks = stages.flatMap((s) => {
+    const task = plan && nextTask(plan, s)
+    return task ? [{ stage: s.name, task: task.name, purpose: task.purpose }] : []
+  })
+  return { tasks, ready_for_review: stages.filter((s) => s.status === "DONE").map((s) => s.name) }
+}
+
+function schedule(before: Plan | undefined, plan: Plan, running: boolean) {
+  const previous = actions(before)
+  const { tasks, ready_for_review } = actions(running ? plan : undefined)
+  return {
+    next: tasks.map(({ stage, task }) => ({ stage, task })),
+    newly_eligible: tasks.filter(
+      (t) => !previous.tasks.some((p) => p.stage === t.stage && p.task === t.task),
+    ),
+    ready_for_review,
+    newly_ready_for_review: ready_for_review.filter((s) => !previous.ready_for_review.includes(s)),
+    completed: plan.status === "COMPLETED",
+  }
+}
+
 function requireState(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message)
 }
@@ -167,14 +190,14 @@ class Orchestrator {
             : undefined,
       })
     }
+    const { tasks, ready_for_review } = actions(plan)
     return {
       plan,
       workers,
       resume_required: plan.status === "ACTIVE" && this.running?.id !== plan.id,
       ready: readyStages(plan).map((s) => s.name),
-      next: plan.stages
-        .map((s) => ({ stage: s.name, task: nextTask(plan, s)?.name }))
-        .filter((x) => x.task),
+      next: tasks.map(({ stage, task }) => ({ stage, task })),
+      ready_for_review,
       review,
     }
   }
@@ -411,8 +434,10 @@ function add<S extends z.ZodObject>(
         ),
       )
       trackWorkers(state, result.plan, name, root)
+      const before = name === "plan_control" ? undefined : existing
+      const scheduling = schedule(before, result.plan, state.running?.id === result.plan.id)
       await rpc.events.emit("updated", { sessionID })
-      return { content: JSON.stringify(result) }
+      return { content: JSON.stringify({ scheduling, ...result }) }
     },
   })
 }

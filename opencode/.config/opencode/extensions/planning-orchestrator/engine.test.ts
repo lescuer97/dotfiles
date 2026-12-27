@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { lstat, mkdir, mkdtemp, realpath, rm } from "node:fs/promises"
+import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -47,19 +47,10 @@ test("owner dispatch, reload, review and integration", async (t) => {
   const directory = join(dir, "root")
   await mkdir(directory)
   git(directory, "init", "-qb", "main")
-  git(
-    directory,
-    "-c",
-    "user.name=Test",
-    "-c",
-    "user.email=test@example.com",
-    "-c",
-    "commit.gpgsign=false",
-    "commit",
-    "-qm",
-    "base",
-    "--allow-empty",
-  )
+  git(directory, "config", "user.name", "Test")
+  git(directory, "config", "user.email", "test@example.com")
+  git(directory, "config", "commit.gpgsign", "false")
+  git(directory, "commit", "-qm", "base", "--allow-empty")
   const verified_head = git(directory, "rev-parse", "HEAD")
   const sessions = new Map<string, Record<string, unknown>>()
   const main = {
@@ -197,7 +188,11 @@ test("owner dispatch, reload, review and integration", async (t) => {
   sessions.set(main.id, main)
   assert.equal((await call(runner, "plan_save", { draft })).plan.revision, 1)
   await assert.rejects(call(runner, "plan_save", { draft }), /revision/)
-  await call(runner, "plan_control", { action: "start" })
+  const initial = await call(runner, "plan_control", { action: "start" })
+  assert.equal(Object.keys(initial)[0], "scheduling")
+  assert.deepEqual(initial.scheduling.newly_eligible, [
+    { stage: "WP1", task: "T1", purpose: "verify" },
+  ])
   const stage = { stage: "WP1" }
   const prepare = { prepare_handoff: true }
   const handoff = "# Verify\n\n- Read the code  \n- Report findings\n"
@@ -231,11 +226,24 @@ test("owner dispatch, reload, review and integration", async (t) => {
   await assert.rejects(call(runner, "task_start", { ...start, task: "T2" }), /Expected T1/)
   assert.deepEqual(await call(runner, "plan_read"), before)
   const tasks = draft.stages[0].tasks
+  const independent = {
+    ...draft.stages[0],
+    name: "WP2",
+    tasks: [{ ...tasks[0], name: "T3" }],
+  }
+  const expanded = await call(runner, "plan_save", {
+    draft: { ...draft, stages: [...draft.stages, independent] },
+    revision: before.plan.revision,
+  })
+  assert.deepEqual(expanded.scheduling.newly_eligible, [
+    { stage: "WP2", task: "T3", purpose: "verify" },
+  ])
+  assert.equal(expanded.scheduling.next.length, 2)
   tasks.push({ ...tasks[0], name: "T2" })
-  const saved = await call(runner, "plan_save", { draft, revision: before.plan.revision })
+  const saved = await call(runner, "plan_save", { draft, revision: expanded.plan.revision })
+  assert.deepEqual(saved.scheduling.newly_eligible, [])
   await assert.rejects(call(runner, "task_start", start), /prepare_handoff/)
-  assert.deepEqual((await call(runner, "plan_read")).plan, saved.plan)
-  await call(runner, "plan_read", prepare)
+  assert.deepEqual((await call(runner, "plan_read", prepare)).plan, saved.plan)
   runner.cancel = new AbortController()
   await assert.rejects(call(runner, "task_start", start), { name: "AbortError" })
   delete runner.cancel
@@ -267,7 +275,20 @@ test("owner dispatch, reload, review and integration", async (t) => {
   const dispose = await plugin.setup(ctx)
   assert.equal((await call(runner, "plan_read")).resume_required, true)
   await assert.rejects(call(runner, "task_finish", finish), /resume/)
-  await call(runner, "plan_control", { action: "resume" })
+  const dependent = { ...independent, blocked_by: ["WP1"] }
+  const revised = { ...draft, stages: [...draft.stages, dependent] }
+  const dormant = await call(runner, "plan_save", {
+    draft: { ...draft, stages: [...draft.stages, independent] },
+    revision: started.plan.revision,
+  })
+  assert.deepEqual(dormant.scheduling.next, [])
+  const resumed = await call(runner, "plan_control", { action: "resume" })
+  assert.deepEqual(resumed.scheduling.newly_eligible, expanded.scheduling.newly_eligible)
+  const blocked = await call(runner, "plan_save", {
+    draft: revised,
+    revision: resumed.plan.revision,
+  })
+  assert.deepEqual(blocked.scheduling.next, [])
   const worker = sessions.get(started.plan.stages[0].tasks[0].session_id)
   const parent = sessions.get(started.plan.stages[0].session_id)
   assert.ok(worker && parent)
@@ -304,10 +325,15 @@ test("owner dispatch, reload, review and integration", async (t) => {
   await delivered.promise
   assert.equal(notices.length, 1)
   assert.match(notices[0], /simplify-diff/)
-  assert.equal((await call(runner, "plan_read")).plan.stages[0].tasks[0].status, "ACTIVE")
-  assert.equal((await call(runner, "plan_read")).plan.stages[0].tasks[0].handoff, handoff)
+  const active = (await call(runner, "plan_read")).plan.stages[0].tasks[0]
+  assert.equal(active.status, "ACTIVE")
+  assert.equal(active.handoff, handoff)
+  const unchanged = { ...finish, no_changes: true }
   await assert.rejects(call(runner, "task_finish", finish), /no_changes/)
-  await call(runner, "task_finish", { ...finish, no_changes: true })
+  const unlocked = await call(runner, "task_finish", unchanged)
+  assert.deepEqual(unlocked.scheduling.newly_eligible, [
+    { ...stage, task: "T2", purpose: "verify" },
+  ])
   assert.deepEqual((await call(runner, "plan_read")).next, [{ ...stage, task: "T2" }])
   const second = { ...start, task: "T2" }
   await assert.rejects(call(runner, "task_start", second), /prepare_handoff/)
@@ -323,12 +349,38 @@ test("owner dispatch, reload, review and integration", async (t) => {
   const child = sessions.get(next.plan.stages[0].tasks[1].session_id)
   assert.ok(child)
   Object.assign(child, { outcome: "succeeded", time: { idle: 6 } })
-  await call(runner, "task_finish", { ...finish, no_changes: true })
-  const completed = (await call(runner, "stage_merge", { ...stage, verified_head })).plan
+  await writeFile(join(worktree, "example"), "verified\n")
+  git(worktree, "add", "example")
+  git(worktree, "commit", "-qm", "example")
+  const head = git(worktree, "rev-parse", "HEAD")
+  const done = await call(runner, "task_finish", { ...finish, verified_head: head })
+  assert.deepEqual(done.scheduling.newly_ready_for_review, ["WP1"])
+  assert.deepEqual((await call(runner, "plan_read")).ready_for_review, ["WP1"])
+  const merge = { ...stage, verified_head: head }
+  await call(runner, "stage_intervention", { ...stage, manual: false, issue: "inspect" })
+  const restored = await call(runner, "stage_resume", stage)
+  assert.deepEqual(restored.scheduling.newly_ready_for_review, ["WP1"])
+  const merged = await call(runner, "stage_merge", merge)
+  assert.deepEqual(merged.scheduling.newly_eligible, expanded.scheduling.newly_eligible)
+  assert.ok(permissions.get("stage_merge")?.includes(worktree))
+  await call(runner, "plan_read", prepare)
+  const third = { stage: "WP2", task: "T3", handoff }
+  const last = await call(runner, "task_start", third)
+  const finalWorker = sessions.get(last.plan.stages[1].tasks[0].session_id)
+  assert.ok(finalWorker)
+  Object.assign(finalWorker, { outcome: "succeeded", time: { idle: 7 } })
+  await assert.rejects(
+    call(runner, "task_finish", { ...finish, stage: "WP2", verified_head: head }),
+    /no_changes/,
+  )
+  await call(runner, "task_finish", { ...unchanged, stage: "WP2", verified_head: head })
+  const result = await call(runner, "stage_merge", { stage: "WP2", verified_head: head })
+  assert.equal(result.scheduling.completed, true)
+  const completed = result.plan
   assert.equal(completed.status, "COMPLETED")
   assert.equal((await call(runner, "plan_read")).plan, null)
   assert.deepEqual((await overview({ sessionID: main.id })).plan, completed)
-  assert.ok(permissions.get("stage_merge")?.includes(worktree))
-  assert.equal(prompts.length, 6)
+  assert.equal(notices.length, 1)
+  assert.equal(prompts.length, 7)
   await dispose?.()
 })
