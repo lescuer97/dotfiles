@@ -79,6 +79,7 @@ test("owner dispatch, reload, review and integration", async (t) => {
   const denial = Object.assign(new Error("Permission denied"), { feedback: "Inspect only" })
   let denied = true
   let lookups = 0
+  const requested: string[] = []
   const ctx = {
     skill: {
       async list() {
@@ -121,9 +122,10 @@ test("owner dispatch, reload, review and integration", async (t) => {
             sessionID: main.id,
             agent: "build",
             action,
-            resources: ["handoff-prompt"],
+            resources: [resources[0]],
             source: { type: "tool", messageID: "message", id: "call" },
           })
+          requested.push(resources[0])
           if (denied) throw denial
         }
         permissions.set(action, resources)
@@ -328,7 +330,29 @@ test("owner dispatch, reload, review and integration", async (t) => {
   const active = (await call(runner, "plan_read")).plan.stages[0].tasks[0]
   assert.equal(active.status, "ACTIVE")
   assert.equal(active.handoff, handoff)
+  const review = { prepare_review: "WP1" }
   const unchanged = { ...finish, no_changes: true }
+  await assert.rejects(call(runner, "task_finish", unchanged), /prepare_review/)
+  await assert.rejects(call(runner, "plan_read", { ...prepare, ...review }), /only one/)
+  await assert.rejects(call(runner, "plan_read", review, "custom"), /build/)
+  const count = lookups
+  denied = true
+  await assert.rejects(call(runner, "plan_read", review), (error) => error === denial)
+  assert.equal(lookups, count)
+  denied = false
+  skills.push({ id: "simplify-diff", name: "incremental-commits", content: "diff body" })
+  await assert.rejects(call(runner, "plan_read", review), /incremental-commits.*missing/)
+  skills.push({ id: "incremental-commits", name: "guide", content: "commit body" })
+  const bodies = await call(runner, "plan_read", { prepare_review: started.plan.stages[0].id })
+  assert.deepEqual(requested.slice(-2), ["simplify-diff", "incremental-commits"])
+  assert.equal(bodies.simplify_diff, "diff body")
+  assert.equal(bodies.incremental_commits, "commit body")
+  worker.time = { idle: 6 }
+  await assert.rejects(call(runner, "task_finish", unchanged), /prepare_review/)
+  await call(runner, "plan_read", review)
+  await call(runner, "plan_control", { action: "resume" })
+  await assert.rejects(call(runner, "task_finish", unchanged), /prepare_review/)
+  await call(runner, "plan_read", review)
   await assert.rejects(call(runner, "task_finish", finish), /no_changes/)
   const unlocked = await call(runner, "task_finish", unchanged)
   assert.deepEqual(unlocked.scheduling.newly_eligible, [
@@ -350,6 +374,7 @@ test("owner dispatch, reload, review and integration", async (t) => {
   assert.ok(child)
   Object.assign(child, { outcome: "succeeded", time: { idle: 6 } })
   await writeFile(join(worktree, "example"), "verified\n")
+  await call(runner, "plan_read", review)
   git(worktree, "add", "example")
   git(worktree, "commit", "-qm", "example")
   const head = git(worktree, "rev-parse", "HEAD")
@@ -357,9 +382,17 @@ test("owner dispatch, reload, review and integration", async (t) => {
   assert.deepEqual(done.scheduling.newly_ready_for_review, ["WP1"])
   assert.deepEqual((await call(runner, "plan_read")).ready_for_review, ["WP1"])
   const merge = { ...stage, verified_head: head }
+  await assert.rejects(call(runner, "stage_merge", merge), /prepare_review/)
+  const full = await call(runner, "plan_read", review)
+  assert.equal(full.verified_head, head)
+  assert.equal(full.simplify_diff, "diff body")
+  assert.equal(full.incremental_commits, undefined)
+  await assert.rejects(call(runner, "stage_merge", { ...stage, verified_head }), /prepare_review/)
   await call(runner, "stage_intervention", { ...stage, manual: false, issue: "inspect" })
   const restored = await call(runner, "stage_resume", stage)
   assert.deepEqual(restored.scheduling.newly_ready_for_review, ["WP1"])
+  await assert.rejects(call(runner, "stage_merge", merge), /prepare_review/)
+  await call(runner, "plan_read", review)
   const merged = await call(runner, "stage_merge", merge)
   assert.deepEqual(merged.scheduling.newly_eligible, expanded.scheduling.newly_eligible)
   assert.ok(permissions.get("stage_merge")?.includes(worktree))
@@ -369,11 +402,14 @@ test("owner dispatch, reload, review and integration", async (t) => {
   const finalWorker = sessions.get(last.plan.stages[1].tasks[0].session_id)
   assert.ok(finalWorker)
   Object.assign(finalWorker, { outcome: "succeeded", time: { idle: 7 } })
+  const finalReview = { prepare_review: "WP2" }
+  await call(runner, "plan_read", finalReview)
   await assert.rejects(
     call(runner, "task_finish", { ...finish, stage: "WP2", verified_head: head }),
     /no_changes/,
   )
   await call(runner, "task_finish", { ...unchanged, stage: "WP2", verified_head: head })
+  await call(runner, "plan_read", finalReview)
   const result = await call(runner, "stage_merge", { stage: "WP2", verified_head: head })
   assert.equal(result.scheduling.completed, true)
   const completed = result.plan
@@ -381,6 +417,7 @@ test("owner dispatch, reload, review and integration", async (t) => {
   assert.equal((await call(runner, "plan_read")).plan, null)
   assert.deepEqual((await overview({ sessionID: main.id })).plan, completed)
   assert.equal(notices.length, 1)
+  assert.doesNotMatch(JSON.stringify([prompts, notices, completed]), /diff body|commit body/)
   assert.equal(prompts.length, 7)
   await dispose?.()
 })
