@@ -1,5 +1,6 @@
-import { lstat, realpath } from "node:fs/promises"
-import { basename, dirname, join } from "node:path"
+import { lstat, mkdir, realpath } from "node:fs/promises"
+import { homedir } from "node:os"
+import { basename, dirname, isAbsolute, join } from "node:path"
 import { simpleGit } from "simple-git"
 import { z } from "zod"
 
@@ -29,7 +30,13 @@ async function gitDirectory(root: string): Promise<string> {
 function stageLocation(root: string, stage: StageRef) {
   const id = z.uuidv4().parse(stage.id).toLowerCase()
   const name = `${basename(root)}-stage-${id}`
-  const worktree_path = join(dirname(root), name)
+  const xdg = process.env.XDG_DATA_HOME
+  const data = xdg && isAbsolute(xdg) ? xdg : join(homedir(), ".local", "share")
+  const legacy = join(dirname(root), name)
+  const worktree_path =
+    stage.base_commit && stage.worktree_path === legacy
+      ? legacy
+      : join(data, "opencode", ".worktrees", name)
   if (stage.worktree_path !== undefined && stage.worktree_path !== worktree_path) {
     throw new Error("Invalid stage path")
   }
@@ -60,10 +67,20 @@ async function cleanHead(path: string, expected: string) {
   return git(root, "rev-parse", "--verify", "HEAD")
 }
 
+async function requireCanonical(path: string) {
+  if ((await realpath(path)) !== path) throw new Error(`Redirected stage path: ${path}`)
+}
+
+async function ensureDirectory(path: string): Promise<void> {
+  await mkdir(path, { recursive: true, mode: 0o700 })
+  await requireCanonical(path)
+}
+
 export async function createStage(directory: string, targetBranch: string, stageId: string) {
   const root = await realpath(directory)
   const { worktree_path, branch } = stageLocation(root, { id: stageId })
   const base_commit = await cleanHead(root, targetBranch)
+  await ensureDirectory(dirname(worktree_path))
   const existing = await lstat(worktree_path).catch((error) => {
     if (error.code !== "ENOENT") throw error
   })
@@ -87,6 +104,7 @@ export async function taskHead(directory: string, stage: StageRef): Promise<stri
         record.split("\0").includes(`branch refs/heads/${branch}`),
     )
   if (!registered) throw new Error("Stage is not a registered worktree on the expected branch")
+  await requireCanonical(worktree_path)
   // A stale registration can outlive a directory replaced by another repository.
   if ((await gitDirectory(root)) !== (await gitDirectory(worktree_path))) {
     throw new Error("Stage belongs to a different repository")

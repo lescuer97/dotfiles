@@ -31,7 +31,7 @@ Example requests, before and after reviewing the draft:
 
 1. Inspect `plan_read {}`. Use `plan_save {draft}` to create or `plan_save {draft, revision}` to revise the full plan at the current revision. Preserve names and started tasks.
 2. Use `plan_control {action}` with `start`, `pause`, `resume` or `cancel`. Events notify the owning main session, which schedules work. Pause and cancel prevent new starts but do not stop running workers.
-3. Call `task_start {stage: "WP1", handoff?}` to select a ready task. Stage creation requires a clean checkout and creates a sibling worktree with a root session. Each task gets a fresh child worker. Use the `handoff-prompt` style: give a trusted worker a concise, self-contained Markdown brief with outcome, context, boundaries and checks. Workers never commit.
+3. Call `task_start {stage: "WP1", handoff?}` to select a ready task. After approval, a clean checkout is required to create one worktree and root session per stage. Each task gets a fresh child worker. Use the `handoff-prompt` style: give a trusted worker a concise, self-contained Markdown brief with outcome, context, boundaries and checks. Workers never commit.
 4. Use `task_steer {stage, message}` for guidance or `stage_intervention {stage, issue, manual: boolean}` for a blocker. After resolution use `stage_resume {stage}`.
 5. In the stage worktree, the main agent applies `simplify-diff` and `incremental-commits`, obtains permissions, runs checks and reviews the commands executed and evidence of success. The plugin never executes arbitrary check strings. Make only authorized commits. Call `task_finish {stage, result, verified_head, no_changes?}` at the clean, verified HEAD SHA. Set `no_changes: true` for a verified no-change outcome.
 6. After approved review and passing checks, obtain explicit permission for fast-forward-only Git integration via `stage_merge {stage, verified_head}`. If the target moved, integrate its changes in the stage worktree, rerun checks and confirm approval for the new SHA before retrying.
@@ -39,5 +39,7 @@ Example requests, before and after reviewing the draft:
 ## Recovery
 
 After a server restart or reload, return to the original owning main session, inspect `plan_read {}` and explicitly call `plan_control {action: "resume"}`. Remove a stale `planning-orchestrator.lock` directory in Git's common directory only after confirming no live writer remains.
+
+New stages use `stage/<stage-uuid>` at `~/.local/share/opencode/.worktrees/<repo>-stage-<stage-uuid>`. An absolute `XDG_DATA_HOME` replaces `~/.local/share`. Existing stages recorded at the former sibling path `<repo>-stage-<stage-uuid>` stay there; the plugin neither scans for nor moves them.
 
 No pushes or automatic cleanup. After partial failures, interruptions or cancellation, inspect remaining sessions, worktrees and branches before retrying.

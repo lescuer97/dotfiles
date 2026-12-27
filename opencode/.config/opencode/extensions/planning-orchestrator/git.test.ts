@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
+import { lstat, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type TestContext, test } from "node:test"
@@ -28,6 +28,16 @@ async function commit(path: string, name: string) {
 async function repository(t: TestContext) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "planning git ")))
   t.after(() => rm(dir, { recursive: true, force: true }))
+  const home = process.env.HOME
+  const xdg = process.env.XDG_DATA_HOME
+  process.env.HOME = dir
+  delete process.env.XDG_DATA_HOME
+  t.after(() => {
+    if (home === undefined) delete process.env.HOME
+    else process.env.HOME = home
+    if (xdg === undefined) delete process.env.XDG_DATA_HOME
+    else process.env.XDG_DATA_HOME = xdg
+  })
   const root = join(dir, "repo")
   git(dir, "init", "-q", "-b", "main", root)
   git(root, "config", "user.name", "Test")
@@ -39,8 +49,12 @@ async function repository(t: TestContext) {
 }
 
 async function fixture(t: TestContext) {
-  const { root, base, id } = await repository(t)
+  const { dir, root, base, id } = await repository(t)
   const stage = { id, ...(await createStage(root, "main", id)) }
+  assert.equal(
+    stage.worktree_path,
+    join(dir, ".local/share/opencode/.worktrees", `repo-stage-${id}`),
+  )
   return { root, base, stage, path: stage.worktree_path }
 }
 
@@ -55,6 +69,21 @@ test("legacy approval and validation accept only the recorded sibling", async (t
   const forged = { ...stage, worktree_path: `${worktree_path}-other` }
   await assert.rejects(approvalPaths(root, forged), /Invalid/)
   await assert.rejects(taskHead(root, forged), /Invalid/)
+  await assert.rejects(approvalPaths(root, { id, worktree_path }), /Invalid/)
+})
+
+test("dirty checkouts and redirected storage cannot create worktrees", async (t) => {
+  const { dir, root, id } = await repository(t)
+  process.env.XDG_DATA_HOME = "relative"
+  const data = join(dir, ".local/share/opencode")
+  await writeFile(join(root, "dirty"), "")
+  await assert.rejects(createStage(root, "main", id), /clean/)
+  await assert.rejects(lstat(data), { code: "ENOENT" })
+  await commit(root, "dirty")
+  await mkdir(data, { recursive: true })
+  await symlink(dir, join(data, ".worktrees"))
+  await assert.rejects(createStage(root, "main", id), /Redirected/)
+  await assert.rejects(lstat(join(dir, `repo-stage-${id}`)), { code: "ENOENT" })
 })
 
 test("lists task commits oldest first and fast-forwards only the verified head", async (t) => {

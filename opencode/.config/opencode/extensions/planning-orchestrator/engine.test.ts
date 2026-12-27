@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises"
+import { lstat, mkdir, mkdtemp, realpath, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -31,6 +31,17 @@ function steer(runner: Runner, stage: { stage: string }) {
 test("owner dispatch, reload, review and integration", async (t) => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "planning-engine-")))
   t.after(() => rm(dir, { recursive: true, force: true }))
+  const home = process.env.HOME
+  const xdg = process.env.XDG_DATA_HOME
+  const data = join(dir, "data")
+  process.env.HOME = dir
+  process.env.XDG_DATA_HOME = data
+  t.after(() => {
+    if (home === undefined) delete process.env.HOME
+    else process.env.HOME = home
+    if (xdg === undefined) delete process.env.XDG_DATA_HOME
+    else process.env.XDG_DATA_HOME = xdg
+  })
   const directory = join(dir, "root")
   await mkdir(directory)
   git(directory, "init", "-qb", "main")
@@ -170,8 +181,10 @@ test("owner dispatch, reload, review and integration", async (t) => {
   delete runner.cancel
   assert.equal(sessions.size, 1)
   assert.equal(prompts.length, 0)
+  await assert.rejects(lstat(data), { code: "ENOENT" })
   const started = await call(runner, "task_start", stage)
-  const sibling = join(dir, `root-stage-${started.plan.stages[0].id}`)
+  const worktree = join(data, "opencode", ".worktrees", `root-stage-${started.plan.stages[0].id}`)
+  assert.equal(started.plan.stages[0].worktree_path, worktree)
   assert.deepEqual(
     new Set(permissions.get("task_start")),
     new Set([
@@ -179,7 +192,7 @@ test("owner dispatch, reload, review and integration", async (t) => {
       join(directory, ".planning-orchestrator.json"),
       join(directory, ".git"),
       join(directory, ".git", "info", "exclude"),
-      sibling,
+      worktree,
     ]),
   )
   assert.match(prompts[0], /Do not delegate or commit/)
@@ -237,7 +250,7 @@ test("owner dispatch, reload, review and integration", async (t) => {
   assert.equal(completed.status, "COMPLETED")
   assert.equal((await call(runner, "plan_read")).plan, null)
   assert.deepEqual((await overview({ sessionID: main.id })).plan, completed)
-  assert.ok(permissions.get("stage_merge")?.includes(sibling))
+  assert.ok(permissions.get("stage_merge")?.includes(worktree))
   assert.equal(prompts.length, 5)
   await dispose?.()
 })
