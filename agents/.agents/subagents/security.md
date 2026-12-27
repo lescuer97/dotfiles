@@ -2,7 +2,7 @@
 name: security
 description: Assess trust boundaries, access controls and sensitive data handling in authorized code. Return prioritized risks and mitigations without edits or active testing.
 mode: subagent
-model: numes/deepseek/deepseek-v4.1-flash-1214-abliterated-fast
+model: numes/deepseek/deepseek-v4.1-flash-1017
 permissions:
   - { action: '*', resource: '*', effect: deny }
   - { action: read, resource: '*', effect: allow }
