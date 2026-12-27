@@ -3,10 +3,14 @@ name: security
 description: Assess trust boundaries, access controls and sensitive data handling in authorized code. Return prioritized risks and mitigations without edits or active testing.
 mode: subagent
 model: numes/deepseek/deepseek-v4.1-flash-1214-abliterated-fast
-permission:
-  edit: deny
-  shell: deny
-  subagent: deny
+permissions:
+  - { action: '*', resource: '*', effect: deny }
+  - { action: read, resource: '*', effect: allow }
+  - { action: read, resource: '*.env', effect: deny }
+  - { action: read, resource: '*.env.*', effect: deny }
+  - { action: read, resource: '*.env.example', effect: allow }
+  - { action: glob, resource: '*', effect: allow }
+  - { action: grep, resource: '*', effect: allow }
 thinking: high
 advertise: true
 systemPromptMode: append
