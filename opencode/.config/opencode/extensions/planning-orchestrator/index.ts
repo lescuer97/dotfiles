@@ -34,5 +34,5 @@ export type Plan = z.infer<typeof PlanSchema>
 
 export default Plugin.define({
   id: "planning-orchestrator",
-  async setup() { },
+  async setup() {},
 })

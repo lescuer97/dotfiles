@@ -9,5 +9,11 @@
     "@opencode/plugin": "2.6.6",
     "simple-git": "4.3.0",
     "zod": "4.6.7"
+  },
+  "scripts": {
+    "format": "biome format --write ."
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.12"
   }
 }
