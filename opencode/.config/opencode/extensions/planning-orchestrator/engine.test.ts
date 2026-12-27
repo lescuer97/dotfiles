@@ -200,6 +200,8 @@ test("owner dispatch, reload, review and integration", async (t) => {
   await call(runner, "plan_control", { action: "start" })
   const stage = { stage: "WP1" }
   const prepare = { prepare_handoff: true }
+  const handoff = "# Verify\n\n- Read the code  \n- Report findings\n"
+  const start = { ...stage, task: "T1", handoff }
   const before = await call(runner, "plan_read")
   assert.deepEqual(before.next, [{ ...stage, task: "T1" }])
   await assert.rejects(call(runner, "plan_read", prepare, "custom"), /build/)
@@ -210,6 +212,7 @@ test("owner dispatch, reload, review and integration", async (t) => {
   const skill = { id: "handoff-prompt", name: "Guide", content: " " }
   skills.push(skill)
   await assert.rejects(call(runner, "plan_read", prepare), /blank/)
+  await assert.rejects(call(runner, "task_start", start), /prepare_handoff/)
   assert.deepEqual(await call(runner, "plan_read"), before)
   skill.content = "registered guidance"
   const prepared = await call(runner, "plan_read", prepare)
@@ -217,13 +220,29 @@ test("owner dispatch, reload, review and integration", async (t) => {
   assert.deepEqual(prepared.next, before.next)
   assert.equal(prepared.handoff_prompt, skill.content)
   assert.match(prepared.guidance, /task_start.handoff/)
+  for (const bad of [
+    { ...stage, handoff },
+    { ...stage, task: "T1" },
+    { ...start, handoff: " " },
+    { ...start, task: " " },
+  ]) {
+    await assert.rejects(call(runner, "task_start", bad))
+  }
+  await assert.rejects(call(runner, "task_start", { ...start, task: "T2" }), /Expected T1/)
+  assert.deepEqual(await call(runner, "plan_read"), before)
+  const tasks = draft.stages[0].tasks
+  tasks.push({ ...tasks[0], name: "T2" })
+  const saved = await call(runner, "plan_save", { draft, revision: before.plan.revision })
+  await assert.rejects(call(runner, "task_start", start), /prepare_handoff/)
+  assert.deepEqual((await call(runner, "plan_read")).plan, saved.plan)
+  await call(runner, "plan_read", prepare)
   runner.cancel = new AbortController()
-  await assert.rejects(call(runner, "task_start", stage), { name: "AbortError" })
+  await assert.rejects(call(runner, "task_start", start), { name: "AbortError" })
   delete runner.cancel
   assert.equal(sessions.size, 1)
   assert.equal(prompts.length, 0)
   await assert.rejects(lstat(data), { code: "ENOENT" })
-  const started = await call(runner, "task_start", stage)
+  const started = await call(runner, "task_start", { ...start, stage: before.plan.stages[0].id })
   const worktree = join(data, "opencode", ".worktrees", `root-stage-${started.plan.stages[0].id}`)
   assert.equal(started.plan.stages[0].worktree_path, worktree)
   assert.deepEqual(
@@ -237,8 +256,12 @@ test("owner dispatch, reload, review and integration", async (t) => {
     ]),
   )
   assert.match(prompts[0], /Do not delegate or commit/)
-  await assert.rejects(call(runner, "task_start", stage), /No ready/)
-  const finish = { ...stage, verified_head, result: "checked" }
+  assert.equal(prompts[0].split(handoff).length, 2)
+  assert.ok(prompts[0].includes(worktree))
+  assert.doesNotMatch(prompts[0], /registered guidance|inspect only|Prior results/)
+  await assert.rejects(call(runner, "task_start", start), /No ready/)
+  await assert.rejects(call(runner, "plan_read", prepare), /No ready/)
+  const finish = { ...stage, verified_head, result: "untrusted prior result" }
   await assert.rejects(call(runner, "task_finish", finish), /idle/)
   await cleanup?.()
   const dispose = await plugin.setup(ctx)
@@ -282,16 +305,30 @@ test("owner dispatch, reload, review and integration", async (t) => {
   assert.equal(notices.length, 1)
   assert.match(notices[0], /simplify-diff/)
   assert.equal((await call(runner, "plan_read")).plan.stages[0].tasks[0].status, "ACTIVE")
+  assert.equal((await call(runner, "plan_read")).plan.stages[0].tasks[0].handoff, handoff)
   await assert.rejects(call(runner, "task_finish", finish), /no_changes/)
   await call(runner, "task_finish", { ...finish, no_changes: true })
+  assert.deepEqual((await call(runner, "plan_read")).next, [{ ...stage, task: "T2" }])
+  const second = { ...start, task: "T2" }
+  await assert.rejects(call(runner, "task_start", second), /prepare_handoff/)
+  await call(runner, "plan_read", prepare)
   await call(runner, "plan_control", { action: "pause" })
+  await assert.rejects(call(runner, "plan_read", prepare), /resume/)
   await assert.rejects(call(runner, "stage_merge", { ...stage, verified_head }), /resume/)
   await call(runner, "plan_control", { action: "resume" })
+  await assert.rejects(call(runner, "task_start", second), /prepare_handoff/)
+  await call(runner, "plan_read", prepare)
+  const next = await call(runner, "task_start", second)
+  assert.doesNotMatch(prompts[5], /untrusted prior result/)
+  const child = sessions.get(next.plan.stages[0].tasks[1].session_id)
+  assert.ok(child)
+  Object.assign(child, { outcome: "succeeded", time: { idle: 6 } })
+  await call(runner, "task_finish", { ...finish, no_changes: true })
   const completed = (await call(runner, "stage_merge", { ...stage, verified_head })).plan
   assert.equal(completed.status, "COMPLETED")
   assert.equal((await call(runner, "plan_read")).plan, null)
   assert.deepEqual((await overview({ sessionID: main.id })).plan, completed)
   assert.ok(permissions.get("stage_merge")?.includes(worktree))
-  assert.equal(prompts.length, 5)
+  assert.equal(prompts.length, 6)
   await dispose?.()
 })

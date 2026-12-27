@@ -46,6 +46,7 @@ export const TaskSchema = taskDraft.extend({
   session_id: optional,
   base_commit: optional,
   result: optional,
+  handoff: authored.optional(),
 })
 export type Task = z.infer<typeof TaskSchema>
 

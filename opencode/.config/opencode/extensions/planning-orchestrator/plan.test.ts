@@ -132,6 +132,13 @@ test("revision preserves execution state and protects started work", () => {
   first.status = "ACTIVE"
   first.tasks[0].status = "ACTIVE"
   first.tasks[0].attempts = 1
+  assert.deepEqual(PlanSchema.parse(plan), plan)
+  first.tasks[0].handoff = "  "
+  assert.throws(() => PlanSchema.parse(plan))
+  first.tasks[0].handoff = "# Keep me"
+  const invalid = structuredClone(input)
+  Object.assign(invalid.stages[0].tasks[0], { handoff: "not draft material" })
+  assert.throws(() => DraftSchema.parse(invalid))
   input.stages[1].tasks[0].instructions = "changed"
   const revised = revisePlan(plan, input)
   assert.deepEqual(revised.stages[0], first)
