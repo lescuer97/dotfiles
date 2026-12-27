@@ -353,9 +353,9 @@ function add<S extends z.ZodObject>(
       )
       if (name === "plan_read") return { content: JSON.stringify(await state.inspect(existing)) }
       const key = "stage" in args ? args.stage : undefined
-      const stageID = resolveStage(existing, key)?.id
-      requireState(key === undefined || stageID, "Unknown stage")
-      const resources = await approvalPaths(root, stageID)
+      const stage = resolveStage(existing, key)
+      requireState(key === undefined || stage, "Unknown stage")
+      const resources = await approvalPaths(root, stage)
       const signal = call.signal
       signal.throwIfAborted()
       await ctx.permission.assert({
@@ -368,10 +368,8 @@ function add<S extends z.ZodObject>(
       })
       signal.throwIfAborted()
       const result = await store.update((file) =>
-        applyOperation(
-          file,
-          { existing, key, stageID, sessionID, root, branch, signal, state },
-          (op) => run(op, args),
+        applyOperation(file, { existing, key, sessionID, root, branch, signal, state }, (op) =>
+          run(op, args),
         ),
       )
       trackWorkers(state, result.plan, name, root)
@@ -381,12 +379,17 @@ function add<S extends z.ZodObject>(
   })
 }
 
+function sameStage(a?: Stage, b?: Stage) {
+  return (
+    a?.id === b?.id && a?.worktree_path === b?.worktree_path && a?.base_commit === b?.base_commit
+  )
+}
+
 async function applyOperation(
   file: PlanFile,
   {
     existing,
     key,
-    stageID,
     sessionID,
     root,
     branch,
@@ -395,7 +398,6 @@ async function applyOperation(
   }: Pick<Operation, "sessionID" | "root" | "branch" | "signal"> & {
     existing?: Plan
     key: unknown
-    stageID?: string
     state: Orchestrator
   },
   run: (op: Operation) => Promise<unknown>,
@@ -405,7 +407,7 @@ async function applyOperation(
   requireState(
     plan?.id === existing?.id &&
       plan?.revision === existing?.revision &&
-      stage?.id === stageID &&
+      sameStage(stage, resolveStage(existing, key)) &&
       (!plan || plan.session_id === sessionID),
     "Plan changed; read again",
   )

@@ -5,7 +5,14 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type TestContext, test } from "node:test"
-import { checkout, createStage, integrateStage, taskCommits, taskHead } from "./git.ts"
+import {
+  approvalPaths,
+  checkout,
+  createStage,
+  integrateStage,
+  taskCommits,
+  taskHead,
+} from "./git.ts"
 
 function git(cwd: string, ...args: string[]) {
   return execFileSync("git", args, { cwd, encoding: "utf8" }).trim()
@@ -18,7 +25,7 @@ async function commit(path: string, name: string) {
   return git(path, "rev-parse", "HEAD")
 }
 
-async function fixture(t: TestContext) {
+async function repository(t: TestContext) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "planning git ")))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const root = join(dir, "repo")
@@ -28,9 +35,27 @@ async function fixture(t: TestContext) {
   git(root, "config", "commit.gpgsign", "false")
   const base = await commit(root, "base")
   const id = randomUUID()
+  return { dir, root, base, id }
+}
+
+async function fixture(t: TestContext) {
+  const { root, base, id } = await repository(t)
   const stage = { id, ...(await createStage(root, "main", id)) }
   return { root, base, stage, path: stage.worktree_path }
 }
+
+test("legacy approval and validation accept only the recorded sibling", async (t) => {
+  const { dir, root, base, id } = await repository(t)
+  const worktree_path = join(dir, `repo-stage-${id}`)
+  const branch = `stage/${id}`
+  git(root, "worktree", "add", "-q", "-b", branch, worktree_path)
+  const stage = { id, branch, worktree_path, base_commit: base }
+  assert.ok((await approvalPaths(root, stage)).includes(worktree_path))
+  assert.equal(await taskHead(root, stage), base)
+  const forged = { ...stage, worktree_path: `${worktree_path}-other` }
+  await assert.rejects(approvalPaths(root, forged), /Invalid/)
+  await assert.rejects(taskHead(root, forged), /Invalid/)
+})
 
 test("lists task commits oldest first and fast-forwards only the verified head", async (t) => {
   const { root, base, stage, path } = await fixture(t)

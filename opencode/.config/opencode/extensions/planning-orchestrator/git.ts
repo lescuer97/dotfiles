@@ -26,15 +26,17 @@ async function gitDirectory(root: string): Promise<string> {
   return realpath(await git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"))
 }
 
-function stageLocation(root: string, stageId: string) {
-  const id = z.uuidv4().parse(stageId).toLowerCase()
-  return {
-    worktree_path: join(dirname(root), `${basename(root)}-stage-${id}`),
-    branch: `stage/${id}`,
+function stageLocation(root: string, stage: StageRef) {
+  const id = z.uuidv4().parse(stage.id).toLowerCase()
+  const name = `${basename(root)}-stage-${id}`
+  const worktree_path = join(dirname(root), name)
+  if (stage.worktree_path !== undefined && stage.worktree_path !== worktree_path) {
+    throw new Error("Invalid stage path")
   }
+  return { worktree_path, branch: `stage/${id}` }
 }
 
-export async function approvalPaths(directory: string, stageId?: string): Promise<string[]> {
+export async function approvalPaths(directory: string, stage?: StageRef): Promise<string[]> {
   const root = await realpath(directory)
   const paths = [
     root,
@@ -42,7 +44,7 @@ export async function approvalPaths(directory: string, stageId?: string): Promis
     await git(root, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"),
     await gitDirectory(root),
   ]
-  if (stageId !== undefined) paths.push(stageLocation(root, stageId).worktree_path)
+  if (stage) paths.push(stageLocation(root, stage).worktree_path)
   return paths
 }
 
@@ -60,7 +62,7 @@ async function cleanHead(path: string, expected: string) {
 
 export async function createStage(directory: string, targetBranch: string, stageId: string) {
   const root = await realpath(directory)
-  const { worktree_path, branch } = stageLocation(root, stageId)
+  const { worktree_path, branch } = stageLocation(root, { id: stageId })
   const base_commit = await cleanHead(root, targetBranch)
   const existing = await lstat(worktree_path).catch((error) => {
     if (error.code !== "ENOENT") throw error
@@ -72,7 +74,7 @@ export async function createStage(directory: string, targetBranch: string, stage
 
 export async function taskHead(directory: string, stage: StageRef): Promise<string> {
   const root = await realpath(directory)
-  const { worktree_path, branch } = stageLocation(root, stage.id)
+  const { worktree_path, branch } = stageLocation(root, stage)
   if (stage.worktree_path !== worktree_path || stage.branch !== branch) {
     throw new Error("Invalid stage path or branch")
   }
