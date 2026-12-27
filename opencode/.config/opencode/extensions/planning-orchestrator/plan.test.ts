@@ -10,6 +10,8 @@ import {
   FileSchema,
   newPlan,
   nextTask,
+  planFilename,
+  PlanFilenameSchema,
   PlanSchema,
   PlanStore,
   readyStages,
@@ -39,6 +41,25 @@ function draft(): Draft {
     })),
   }
 }
+
+test("plan filenames normalize the original title and append Unix seconds", () => {
+  const at = 1798329600
+  const name = planFilename("../Fix  Blank/Search Names!", at)
+  assert.equal(name, "fix-blank-search-names-1798329600.json")
+  assert.equal(planFilename("!!!", at), "plan-1798329600.json")
+  assert.equal(planFilename("a".repeat(60), at), `${"a".repeat(48)}-${at}.json`)
+  const prefix = "b".repeat(47)
+  assert.equal(planFilename(`${prefix} more`, at), `${prefix}-${at}.json`)
+  assert.throws(() => planFilename("test", at + 0.5))
+})
+
+test("discovered plan filenames require a bare basename but no current title", () => {
+  const name = "original-title-1798329600.json"
+  assert.equal(PlanFilenameSchema.parse(name), name)
+  for (const prefix of ["../", "dir/", "dir\\", "a".repeat(49)]) {
+    assert.throws(() => PlanFilenameSchema.parse(prefix + name))
+  }
+})
 
 test("task roles default only on persistence and freeze when started", () => {
   const input = draft()

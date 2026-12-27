@@ -86,6 +86,21 @@ const plan = draft.extend({
 })
 export type Plan = z.infer<typeof plan>
 
+export const PlanFilenameSchema = text.refine((name) => {
+  const match = /^([a-z0-9]+(?:-[a-z0-9]+)*)-(0|[1-9]\d*)\.json$/.exec(name)
+  return match !== null && match[1].length <= 48 && Number.isSafeInteger(Number(match[2]))
+}, "Invalid plan filename")
+
+export function planFilename(title: string, createdAt: number): string {
+  const stem = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 48)
+    .replace(/-$/, "")
+  return PlanFilenameSchema.parse(`${stem || "plan"}-${createdAt}.json`)
+}
+
 function acyclic(edges: Map<string, Set<string>>) {
   const incoming = new Map<string, number>()
   for (const deps of edges.values()) {
