@@ -3,6 +3,7 @@ import { z } from "zod"
 
 const session = z.strictObject({ sessionID: z.string() })
 const task = z.object({
+  agent: z.string(),
   name: z.string(),
   purpose: z.string(),
   status: z.string(),

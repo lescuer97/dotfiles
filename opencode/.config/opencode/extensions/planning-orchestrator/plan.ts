@@ -12,8 +12,10 @@ const authored = text.regex(/\S/, "Must contain non-whitespace text")
 const optional = text.optional()
 const stageName = text.regex(/^WP[1-9]\d*$/)
 const taskName = text.regex(/^T[1-9]\d*$/)
+const agent = z.enum(["worker", "security", "explore"])
 const taskDraft = z.strictObject({
   name: taskName,
+  agent: agent.optional(),
   purpose: authored,
   instructions: authored,
   done_when: authored,
@@ -38,6 +40,7 @@ export type Draft = z.infer<typeof draft>
 
 export const StatusSchema = z.enum(["DONE", "ACTIVE", "NOT_STARTED"])
 export const TaskSchema = taskDraft.extend({
+  agent: agent.default("worker"),
   id,
   status: StatusSchema,
   blocked_by: z.array(id),

@@ -40,6 +40,29 @@ function draft(): Draft {
   }
 }
 
+test("task roles default only on persistence and freeze when started", () => {
+  const input = draft()
+  const task = input.stages[0].tasks[0]
+  const plan = newPlan(input, "session", "main")
+  const saved = plan.stages[0].tasks[0]
+  Reflect.deleteProperty(saved, "agent")
+  assert.equal(PlanSchema.parse(plan).stages[0].tasks[0].agent, "worker")
+  for (const agent of ["build", "plan", "general", "custom"]) {
+    Object.assign(task, { agent })
+    Object.assign(saved, { agent })
+    assert.throws(() => DraftSchema.parse(input))
+    assert.throws(() => PlanSchema.parse(plan))
+  }
+  saved.agent = "worker"
+  task.agent = "explore"
+  const revised = revisePlan(plan, DraftSchema.parse(input))
+  revised.stages[0].tasks[0].status = "ACTIVE"
+  const preserved = revisePlan(revised, DraftSchema.parse(draft()))
+  assert.equal(preserved.stages[0].tasks[0].agent, "explore")
+  task.agent = "security"
+  assert.throws(() => revisePlan(revised, input), /T1/)
+})
+
 test("authored fields reject blank text but allow manual checks", () => {
   const input = draft()
   DraftSchema.parse(input)

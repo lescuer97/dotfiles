@@ -113,7 +113,7 @@ function registerCommand(context: Plugin.Context, { plan }: View, open: Open) {
         disabled: !stage.session_id,
       },
       ...stage.tasks.map((task) => ({
-        title: `${stage.name} › ${task.name}`,
+        title: `${stage.name} › ${task.name} · ${task.agent}`,
         description: task.purpose,
         footer: task.status,
         value: { id: task.session_id, root: false },
@@ -192,7 +192,7 @@ function sidebar(context: Plugin.Context, { plan, current }: View, open: Open) {
                         <Entry
                           root={false}
                           id={task.session_id}
-                          text={`${task.status} · ${task.name}: ${task.purpose}`}
+                          text={`${task.status} · ${task.name} (${task.agent}): ${task.purpose}`}
                         />
                       )}
                     </For>

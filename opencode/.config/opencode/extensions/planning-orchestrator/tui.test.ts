@@ -5,7 +5,13 @@ import { Planning } from "./rpc.ts"
 const { overview } = Planning.methods
 
 test("overview strips server-only fields while preserving navigation targets", () => {
-  const task = { name: "Test", purpose: "Verify", status: "ACTIVE", session_id: "child" }
+  const task = {
+    name: "Test",
+    agent: "security",
+    purpose: "Verify",
+    status: "ACTIVE",
+    session_id: "child",
+  }
   const stage = {
     name: "Build",
     description: "Implement",

@@ -55,7 +55,7 @@ Use this `plan_save` shape (omit `revision` for creation):
   name: "WP1", description: string, scope: string, contracts: string,
   review: string, blocked_by: string[], tasks: [{
     name: "T1", purpose: string, instructions: string, done_when: string,
-    checks: string[], blocked_by: string[]
+    agent?: "worker" | "security" | "explore", checks: string[], blocked_by: string[]
   }]
 }]}, revision?: number}
 ```
@@ -63,6 +63,8 @@ Use this `plan_save` shape (omit `revision` for creation):
 Put shared context in the draft description and each package's outcome and deliverable in its stage description. State why each task matters in `purpose`. Use verified command strings in `checks`, or `[]` for explicit manual review described in `done_when`.
 
 Use globally unique names (`WP1`, `WP2`, … and `T1`, `T2`, …). In `blocked_by`, reference only draft names: stages reference stages, tasks reference tasks. Use `[]` for none. The server assigns UUIDs and derives stage dependencies from cross-stage task blockers.
+
+Assign `explore` to read-only search, `worker` to implementation and verification, and `security` to read-only audits after implementation and verification. For example, T1 (`explore`) locates callers, T2 (`worker`, blocked by T1) implements and tests, T3 (`security`, blocked by T2) audits the verified change. Omission defaults to `worker` for new tasks and preserves saved assignments on revision. Only pending assignments can change.
 
 ## Markdown workflow (without the extension)
 

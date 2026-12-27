@@ -4,7 +4,7 @@ import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
-import plugin from "./index.ts"
+import plugin, { PlanStore } from "./index.ts"
 
 function git(directory: string, ...args: string[]) {
   return execFileSync("git", args, { cwd: directory, encoding: "utf8" }).trim()
@@ -56,6 +56,7 @@ test("owner dispatch, reload, review and integration", async (t) => {
   const main = {
     id: "main",
     agent: "build",
+    model: { providerID: "test", id: "build", variant: "medium" },
     projectID: "repo",
     time: {},
     metadata: { origin: "local" },
@@ -80,7 +81,28 @@ test("owner dispatch, reload, review and integration", async (t) => {
   let denied = true
   let lookups = 0
   const requested: string[] = []
+  const model = { providerID: "test", id: "audit", variant: "high" }
+  const locations: string[] = []
+  let registry = "cold"
+  let onDispatch: (() => Promise<void>) | undefined
   const ctx = {
+    agent: {
+      async list({ location }: { location: { directory: string } }) {
+        locations.push(location.directory)
+        if (registry === "cold") {
+          registry = "ready"
+          return { location, data: [] }
+        }
+        const data = [
+          { id: "worker", mode: "all" },
+          { id: "security", mode: "subagent", model },
+        ]
+        if (registry === "missing") data.pop()
+        if (registry === "primary") data[1].mode = "primary"
+        data.push({ id: "explore", mode: "subagent" })
+        return { location: registry === "wrong" ? { directory } : location, data }
+      },
+    },
     skill: {
       async list() {
         lookups++
@@ -130,6 +152,7 @@ test("owner dispatch, reload, review and integration", async (t) => {
         }
         permissions.set(action, resources)
         runner.cancel?.abort()
+        if (action === "subagent") return onDispatch?.()
       },
     },
     event: {
@@ -193,14 +216,17 @@ test("owner dispatch, reload, review and integration", async (t) => {
   const initial = await call(runner, "plan_control", { action: "start" })
   assert.equal(Object.keys(initial)[0], "scheduling")
   assert.deepEqual(initial.scheduling.newly_eligible, [
-    { stage: "WP1", task: "T1", purpose: "verify" },
+    { stage: "WP1", task: "T1", agent: "worker", purpose: "verify" },
   ])
   const stage = { stage: "WP1" }
   const prepare = { prepare_handoff: true }
   const handoff = "# Verify\n\n- Read the code  \n- Report findings\n"
   const start = { ...stage, task: "T1", handoff }
   const before = await call(runner, "plan_read")
-  assert.deepEqual(before.next, [{ ...stage, task: "T1" }])
+  assert.deepEqual(before.next, [{ ...stage, task: "T1", agent: "worker" }])
+  for (const role of ["explore", "security"]) {
+    await assert.rejects(call(runner, "plan_read", {}, role), /Main agent/)
+  }
   await assert.rejects(call(runner, "plan_read", prepare, "custom"), /build/)
   await assert.rejects(call(runner, "plan_read", prepare), (error) => error === denial)
   assert.equal(lookups, 0)
@@ -221,6 +247,8 @@ test("owner dispatch, reload, review and integration", async (t) => {
     { ...stage, handoff },
     { ...stage, task: "T1" },
     { ...start, handoff: " " },
+    { ...start, agent: "security" },
+    { ...start, model },
     { ...start, task: " " },
   ]) {
     await assert.rejects(call(runner, "task_start", bad))
@@ -231,14 +259,14 @@ test("owner dispatch, reload, review and integration", async (t) => {
   const independent = {
     ...draft.stages[0],
     name: "WP2",
-    tasks: [{ ...tasks[0], name: "T3" }],
+    tasks: [{ ...tasks[0], name: "T3", agent: "security" }],
   }
   const expanded = await call(runner, "plan_save", {
     draft: { ...draft, stages: [...draft.stages, independent] },
     revision: before.plan.revision,
   })
   assert.deepEqual(expanded.scheduling.newly_eligible, [
-    { stage: "WP2", task: "T3", purpose: "verify" },
+    { stage: "WP2", task: "T3", agent: "security", purpose: "verify" },
   ])
   assert.equal(expanded.scheduling.next.length, 2)
   tasks.push({ ...tasks[0], name: "T2" })
@@ -249,12 +277,25 @@ test("owner dispatch, reload, review and integration", async (t) => {
   runner.cancel = new AbortController()
   await assert.rejects(call(runner, "task_start", start), { name: "AbortError" })
   delete runner.cancel
+  onDispatch = () => Promise.reject(denial)
+  await assert.rejects(call(runner, "task_start", start), (error) => error === denial)
+  assert.deepEqual(permissions.get("subagent"), ["worker"])
+  const reassign = (agent: "security" | "worker") =>
+    new PlanStore(directory).update((file) => {
+      file.plans[0].stages[0].tasks[0].agent = agent
+    })
+  onDispatch = () => reassign("security")
+  await assert.rejects(call(runner, "task_start", start), /Plan changed/)
+  await reassign("worker")
+  onDispatch = undefined
+  assert.equal(locations.length, 0)
   assert.equal(sessions.size, 1)
   assert.equal(prompts.length, 0)
   await assert.rejects(lstat(data), { code: "ENOENT" })
   const started = await call(runner, "task_start", { ...start, stage: before.plan.stages[0].id })
   const worktree = join(data, "opencode", ".worktrees", `root-stage-${started.plan.stages[0].id}`)
   assert.equal(started.plan.stages[0].worktree_path, worktree)
+  assert.deepEqual(locations, [worktree, worktree])
   assert.deepEqual(
     new Set(permissions.get("task_start")),
     new Set([
@@ -356,9 +397,11 @@ test("owner dispatch, reload, review and integration", async (t) => {
   await assert.rejects(call(runner, "task_finish", finish), /no_changes/)
   const unlocked = await call(runner, "task_finish", unchanged)
   assert.deepEqual(unlocked.scheduling.newly_eligible, [
-    { ...stage, task: "T2", purpose: "verify" },
+    { ...stage, task: "T2", agent: "worker", purpose: "verify" },
   ])
-  assert.deepEqual((await call(runner, "plan_read")).next, [{ ...stage, task: "T2" }])
+  assert.deepEqual((await call(runner, "plan_read")).next, [
+    { ...stage, task: "T2", agent: "worker" },
+  ])
   const second = { ...start, task: "T2" }
   await assert.rejects(call(runner, "task_start", second), /prepare_handoff/)
   await call(runner, "plan_read", prepare)
@@ -397,10 +440,31 @@ test("owner dispatch, reload, review and integration", async (t) => {
   assert.deepEqual(merged.scheduling.newly_eligible, expanded.scheduling.newly_eligible)
   assert.ok(permissions.get("stage_merge")?.includes(worktree))
   await call(runner, "plan_read", prepare)
-  const third = { stage: "WP2", task: "T3", handoff }
-  const last = await call(runner, "task_start", third)
+  const audit = { stage: "WP2", task: "T3", handoff }
+  const countBefore = sessions.size
+  for (registry of ["wrong", "primary", "missing"]) {
+    const failed = await call(runner, "task_start", audit)
+    assert.equal(failed.detail.dispatched, false)
+    assert.match(failed.detail.issue, /agent location|Not a subagent|Missing subagent/)
+    assert.equal(sessions.size, countBefore)
+    await call(runner, "stage_resume", { stage: "WP2" })
+    await call(runner, "plan_read", prepare)
+  }
+  registry = "ready"
+  const last = await call(runner, "task_start", audit)
   const finalWorker = sessions.get(last.plan.stages[1].tasks[0].session_id)
   assert.ok(finalWorker)
+  assert.deepEqual(permissions.get("subagent"), ["security"])
+  assert.equal(finalWorker.agent, "security")
+  assert.deepEqual(finalWorker.model, model)
+  assert.equal(finalWorker.parentID, last.plan.stages[1].session_id)
+  assert.equal(locations.at(-1), last.plan.stages[1].worktree_path)
+  assert.deepEqual(finalWorker.location, { directory: locations.at(-1), workspaceID: undefined })
+  assert.doesNotMatch(JSON.stringify(finalWorker.permissions), /allow|ask/)
+  assert.match(prompts[6], /Read-only: make no changes/)
+  finalWorker.agent = "worker"
+  await assert.rejects(steer(runner, { stage: "WP2" }), /identity/)
+  finalWorker.agent = "security"
   Object.assign(finalWorker, { outcome: "succeeded", time: { idle: 7 } })
   const finalReview = { prepare_review: "WP2" }
   await call(runner, "plan_read", finalReview)
@@ -419,5 +483,47 @@ test("owner dispatch, reload, review and integration", async (t) => {
   assert.equal(notices.length, 1)
   assert.doesNotMatch(JSON.stringify([prompts, notices, completed]), /diff body|commit body/)
   assert.equal(prompts.length, 7)
+  const mixed = {
+    ...independent,
+    tasks: [
+      { ...tasks[0], agent: "explore" },
+      { ...independent.tasks[0], blocked_by: ["T1"] },
+    ],
+  }
+  await call(runner, "plan_save", { draft: { ...draft, stages: [mixed] } })
+  await call(runner, "plan_control", { action: "start" })
+  await call(runner, "plan_read", prepare)
+  const search = (await call(runner, "task_start", { ...audit, task: "T1" })).plan.stages[0]
+  const explorer = sessions.get(search.tasks[0].session_id)
+  assert.ok(explorer)
+  assert.deepEqual(permissions.get("subagent"), ["explore"])
+  assert.equal(explorer.agent, "explore")
+  assert.deepEqual(explorer.model, main.model)
+  assert.equal(explorer.parentID, search.session_id)
+  assert.deepEqual(explorer.location, { directory: search.worktree_path, workspaceID: undefined })
+  Object.assign(explorer, { outcome: "succeeded", time: { idle: 8 } })
+  await call(runner, "plan_read", finalReview)
+  await call(runner, "task_finish", { ...unchanged, stage: "WP2", verified_head: head })
+  const pending = await call(runner, "plan_read", prepare)
+  assert.deepEqual(pending.next, [{ stage: "WP2", task: "T3", agent: "security" }])
+  const unexpected = (await call(runner, "task_start", audit)).plan.stages[0]
+  const auditor = sessions.get(unexpected.tasks[1].session_id)
+  assert.ok(auditor)
+  assert.notEqual(auditor.id, explorer.id)
+  assert.equal(auditor.agent, "security")
+  assert.deepEqual(auditor.model, model)
+  assert.equal(auditor.parentID, explorer.parentID)
+  assert.deepEqual(auditor.location, explorer.location)
+  Object.assign(auditor, { outcome: "succeeded", time: { idle: 9 } })
+  await call(runner, "plan_read", finalReview)
+  git(unexpected.worktree_path, "commit", "--allow-empty", "-qm", "unexpected")
+  await assert.rejects(
+    call(runner, "task_finish", {
+      ...finish,
+      stage: "WP2",
+      verified_head: git(unexpected.worktree_path, "rev-parse", "HEAD"),
+    }),
+    /Read-only task/,
+  )
   await dispose?.()
 })
