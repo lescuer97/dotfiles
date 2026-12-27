@@ -1,0 +1,39 @@
+# Planning orchestrator
+
+Private proof of concept. Activation verified locally with OpenCode 2.6.7. Use Build as the main agent and configure a `worker` agent. On a fresh checkout, run `npm ci --ignore-scripts`, `npm test` and `npm run typecheck` in this extension directory.
+
+The Node 24 test environment produces an npm engine warning: `@opentui/core` requires Node ≥26.4 or Bun ≥1.3.14. OpenCode hosts the live TUI.
+
+This directory's `opencode.json` loads `./` for development. To opt in from a sibling project of `dotfiles`, append the extension directory to that project's `opencode.json` plugins. Adjust the path relative to the config file; no global changes are needed.
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["../dotfiles/opencode/.config/opencode/extensions/planning-orchestrator/"]
+}
+```
+
+Start from a clean, tracked Git target. Use an already ignored project config or locally exclude `/opencode.json` in Git's `info/exclude` before creating it. Don't leave an untracked config in the checkout.
+
+The project root's `.planning-orchestrator.json` holds one active plan and may contain sensitive task context. The plugin excludes it via Git's local `info/exclude`, not secure storage. Keep secrets out and never edit it by hand. There is no parallel Markdown plan. Switch to Build if Plan mode blocks saving.
+
+Example requests, before and after reviewing the draft:
+
+> Use `to-plan` to plan and save a fix for blank saved-search names. Include a regression test. Don't start yet.
+
+> I approve the plan. Start WP1. Ask before committing or merging.
+
+## Main-agent workflow
+
+1. Inspect `plan_read {}`. Use `plan_save {draft}` to create or `plan_save {draft, revision}` to revise the full plan at the current revision. Preserve names and started tasks.
+2. Use `plan_control {action}` with `start`, `pause`, `resume` or `cancel`. Events notify the owning main session, which schedules work. Pause and cancel prevent new starts but do not stop running workers.
+3. Call `task_start {stage: "WP1", handoff?}` to select a ready task. Stage creation requires a clean checkout and creates a sibling worktree with a root session. Each task gets a fresh child worker. Use the `handoff-prompt` style: give a trusted worker a concise, self-contained Markdown brief with outcome, context, boundaries and checks. Workers never commit.
+4. Use `task_steer {stage, message}` for guidance or `stage_intervention {stage, issue, manual: boolean}` for a blocker. After resolution use `stage_resume {stage}`.
+5. In the stage worktree, the main agent applies `simplify-diff` and `incremental-commits`, obtains permissions, runs checks and reviews the commands executed and evidence of success. The plugin never executes arbitrary check strings. Make only authorized commits. Call `task_finish {stage, result, verified_head, no_changes?}` at the clean, verified HEAD SHA. Set `no_changes: true` for a verified no-change outcome.
+6. After approved review and passing checks, obtain explicit permission for fast-forward-only Git integration via `stage_merge {stage, verified_head}`. If the target moved, integrate its changes in the stage worktree, rerun checks and confirm approval for the new SHA before retrying.
+
+## Recovery
+
+After a server restart or reload, return to the original owning main session, inspect `plan_read {}` and explicitly call `plan_control {action: "resume"}`. Remove a stale `planning-orchestrator.lock` directory in Git's common directory only after confirming no live writer remains.
+
+No pushes or automatic cleanup. After partial failures, interruptions or cancellation, inspect remaining sessions, worktrees and branches before retrying.

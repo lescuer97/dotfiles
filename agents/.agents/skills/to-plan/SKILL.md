@@ -9,13 +9,15 @@ Use the conversation directly. If the user already answered planning questions, 
 
 Name existing files, functions, commands and data fields only when verified. Label proposed additions as new. If evidence is missing, identify what to inspect and what decision it will settle. Ask only when the answer would materially change the plan.
 
-Write one file at `.scratch/<feature-slug>/README.md` in the project root. Use a short lowercase, hyphenated slug. Start with the intended outcome and why it matters. Put shared requirements, decisions, exclusions and unresolved questions here. Keep the plan self-contained. Don't create separate specs, tickets, glossaries or ADRs.
+Start with the intended outcome and why it matters. Include shared requirements, decisions, exclusions and unresolved questions. Keep the plan self-contained. Don't create separate specs, tickets, glossaries or ADRs.
+
+When `plan_save` is available, use only the planning-orchestrator format below. Otherwise use the Markdown workflow. If the extension is loaded but saving is restricted (for example in Plan mode), present the draft in chat and defer saving to Build. Never bypass a restriction or failed save by switching formats.
 
 ## Work packages
 
 Give each package one outcome that a human can review in one worktree. For code changes, keep the scope reviewable as a single pull request and keep related implementation and tests together across layers. An operational outcome may need only existing commands and verification, not a patch. Split packages when their outcomes can be delivered independently. One package is enough for a small change.
 
-Use a short outcome heading. Before the first checkbox, write a compact brief covering these points in concrete terms.
+Use a short outcome heading and introduce the tasks with a compact brief covering these points in concrete terms.
 
 - **Deliverable.** Describe the starting state, intended result and who can use it. Name the artifact, interface, observable behavior or verified operational state the package delivers.
 - **Scope.** Identify the relevant modules, entry points and tests. Explain what to reuse, what to change and which adjacent behavior must stay intact.
@@ -32,17 +34,43 @@ Each task owns one independently verifiable outcome and any required tests. Give
 - Specify only the implementation decisions that matter. Include exact field names, units, defaults, ordering, error handling or compatibility requirements when relevant. Avoid vague instructions like “handle errors” or “add tests”. Say which error, what must happen and what must remain unchanged.
 - Give each task a reproducible `Done when` check. State the setup or fixture, action, expected value or visible result and where to observe it. Include a boundary case when it changes the implementation. Name the focused test or verified command when available. Describe the check as expected work, never as a result already obtained.
 - Split a task if part of it can pass or fail independently and deliver a separate outcome. Keep inseparable steps together. A task should never require guessing what “as discussed”, “finish the integration” or “works correctly” means.
-- For a new plan, number tasks consecutively across all packages. Put prerequisites first. List only direct blockers by task ID, including across packages. Explain the required input in the task or package brief. Omit the blocker line when there are none.
+- For a new plan, number tasks consecutively across all packages. Put prerequisites first. List only direct blockers by task ID, including across packages. Explain the required input in the task or package brief.
 
-## Execution format
-
-Use the exact heading, checkbox and field syntax below. Keep the task instruction, optional `Blocked by` list and mandatory `Done when` check on one line each. Put package details before the first task. Do not insert extra fields, nested checklists or free-form prose between tasks. Use ordinary `##` headings for supplementary notes outside packages.
+## Review before saving
 
 Each package uses one worktree. Plan one-off setup in the worktree that consumes it, rather than as a separate package or a new script. Uncommitted files in the original checkout will be absent. Cross-package blockers require reviewed, explicitly approved local integration before dependent worktrees can start. Notes never authorize commits, merges or publication.
 
 When revising, read the existing plan first. Preserve package and task IDs, completion marks, user notes and unaffected scope. Give new tasks the next unused number, even when inserting them earlier. Don't overwrite an unrelated plan.
 
-## Example README
+Before saving, read each task with its package brief and hide the sibling tasks. Could a fresh worker identify the target and deliver the outcome? Could a different verifier reproduce the check and identify a wrong result? Rewrite any task that fails either test. Check that the task checks collectively demonstrate the package outcome, every agreed outcome is covered, IDs are unique and dependencies exist without cycles.
+
+## Planning-orchestrator
+
+Draft in chat without side effects. Only call `plan_save` when the user requests saving. Never write files directly or create a companion README. Read `plan_read {}` before saving. For edits, send the full draft with the matching top-level `revision` number. Keep names stable and started tasks unchanged. On conflict, reread and reconcile before retrying.
+
+Use this `plan_save` shape (omit `revision` for creation):
+
+```text
+{draft: {title: string, description?: string, stages: [{
+  name: "WP1", description: string, scope: string, contracts: string,
+  review: string, blocked_by: string[], tasks: [{
+    name: "T1", purpose: string, instructions: string, done_when: string,
+    checks: string[], blocked_by: string[]
+  }]
+}]}, revision?: number}
+```
+
+Put shared context in the draft description and each package's outcome and deliverable in its stage description. State why each task matters in `purpose`. Use verified command strings in `checks`, or `[]` for explicit manual review described in `done_when`.
+
+Use globally unique names (`WP1`, `WP2`, … and `T1`, `T2`, …). In `blocked_by`, reference only draft names: stages reference stages, tasks reference tasks. Use `[]` for none. The server assigns UUIDs and derives stage dependencies from cross-stage task blockers.
+
+## Markdown workflow (without the extension)
+
+Write one file at `.scratch/<feature-slug>/README.md` in the project root. Use a short lowercase, hyphenated slug.
+
+Use the exact heading, checkbox and field syntax below. Keep the task instruction, optional `Blocked by` list and mandatory `Done when` check on one line each. Omit the blocker line when there are none. Put package details before the first task. Do not insert extra fields, nested checklists or free-form prose between tasks. Use ordinary `##` headings for supplementary notes outside packages.
+
+### Example README
 
 ```markdown
 # Saved searches
@@ -76,6 +104,6 @@ Let a signed-in user return to a filtered catalog without rebuilding the query. 
   - Done when: In the list integration test, fail the first delete of ID A and verify A and B remain. Retry successfully and reload. Only B remains and the active query is unchanged.
 ```
 
-Before saving, read each task with its package brief and hide the sibling tasks. Could a fresh worker identify the target and deliver the outcome? Could a different verifier reproduce the check and identify a wrong result? Rewrite any task that fails either test. Check that the task checks collectively demonstrate the package outcome, every agreed outcome is covered, IDs are unique and dependencies exist without cycles.
+## Handoff
 
-Report the README path, package and task counts, and unresolved decisions. Stop after planning. Do not publish issues, create worktrees, commit or implement.
+Report save status (revision or README path when saved), package and task counts, and unresolved decisions. Stop after planning. Do not start execution, publish issues, create worktrees, commit or implement.
