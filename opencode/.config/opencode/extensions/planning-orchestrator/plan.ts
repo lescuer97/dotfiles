@@ -265,7 +265,7 @@ export function readyStages(plan: Plan): Stage[] {
 export function nextTask(plan: Plan, stage: Stage): Task | undefined {
   if (
     plan.status !== "ACTIVE" ||
-    stage.status !== "ACTIVE" ||
+    (stage.status !== "ACTIVE" && !readyStages(plan).includes(stage)) ||
     stage.tasks.some((t) => t.status === "ACTIVE")
   )
     return
@@ -274,9 +274,10 @@ export function nextTask(plan: Plan, stage: Stage): Task | undefined {
       .filter((s) => s.id === stage.id || s.status === "MERGED")
       .flatMap((s) => s.tasks.filter((t) => t.status === "DONE").map((t) => t.id)),
   )
-  return stage.tasks.find(
+  const task = stage.tasks.find(
     (t) => t.status === "NOT_STARTED" && t.blocked_by.every((id) => done.has(id)),
   )
+  return task?.session_id ? undefined : task
 }
 
 const git = promisify(execFile)

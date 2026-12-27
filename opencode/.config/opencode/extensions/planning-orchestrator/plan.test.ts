@@ -73,6 +73,11 @@ test("derives stage barriers and schedules only ready work", () => {
   assert.deepEqual(readyStages(plan), [])
   plan.status = "ACTIVE"
   assert.deepEqual(readyStages(plan), [a])
+  assert.equal(nextTask(plan, a), a.tasks[0])
+  assert.equal(nextTask(plan, b), undefined)
+  plan.status = "PAUSED"
+  assert.equal(nextTask(plan, a), undefined)
+  plan.status = "ACTIVE"
   a.status = "ACTIVE"
   assert.equal(nextTask(plan, a), a.tasks[0])
   a.tasks[0].status = "ACTIVE"
@@ -82,6 +87,7 @@ test("derives stage barriers and schedules only ready work", () => {
   assert.deepEqual(readyStages(plan), [])
   a.status = "MERGED"
   assert.deepEqual(readyStages(plan), [b])
+  assert.equal(nextTask(plan, b), b.tasks[0])
   b.status = "ACTIVE"
   assert.equal(nextTask(plan, b), b.tasks[0])
 })

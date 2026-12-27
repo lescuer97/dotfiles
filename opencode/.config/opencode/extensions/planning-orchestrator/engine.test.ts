@@ -18,6 +18,8 @@ async function call(runner: Runner, name: string, args = {}, agent = "build") {
   assert.ok(tool)
   const result = await tool.execute(args, {
     sessionID: runner.sessionID,
+    messageID: "message",
+    id: "call",
     agent,
     signal: (runner.cancel ?? new AbortController()).signal,
   })
@@ -82,7 +84,17 @@ test("owner dispatch, reload, review and integration", async (t) => {
   const permissions = new Map<string, string[]>()
   type Overview = (input: { sessionID: string }) => Promise<{ plan: unknown }>
   let overview!: Overview
+  const skills = [{ id: "other", name: "handoff-prompt", content: "unrelated" }]
+  const denial = Object.assign(new Error("Permission denied"), { feedback: "Inspect only" })
+  let denied = true
+  let lookups = 0
   const ctx = {
+    skill: {
+      async list() {
+        lookups++
+        return { data: skills }
+      },
+    },
     location: { directory, project: { id: "repo" } },
     session: {
       hook() {},
@@ -111,7 +123,18 @@ test("owner dispatch, reload, review and integration", async (t) => {
       },
     },
     permission: {
-      assert({ action, resources }: { action: string; resources: string[] }) {
+      assert(input: { action: string; resources: string[] }) {
+        const { action, resources } = input
+        if (action === "skill") {
+          assert.deepEqual(input, {
+            sessionID: main.id,
+            agent: "build",
+            action,
+            resources: ["handoff-prompt"],
+            source: { type: "tool", messageID: "message", id: "call" },
+          })
+          if (denied) throw denial
+        }
         permissions.set(action, resources)
         runner.cancel?.abort()
       },
@@ -176,6 +199,24 @@ test("owner dispatch, reload, review and integration", async (t) => {
   await assert.rejects(call(runner, "plan_save", { draft }), /revision/)
   await call(runner, "plan_control", { action: "start" })
   const stage = { stage: "WP1" }
+  const prepare = { prepare_handoff: true }
+  const before = await call(runner, "plan_read")
+  assert.deepEqual(before.next, [{ ...stage, task: "T1" }])
+  await assert.rejects(call(runner, "plan_read", prepare, "custom"), /build/)
+  await assert.rejects(call(runner, "plan_read", prepare), (error) => error === denial)
+  assert.equal(lookups, 0)
+  denied = false
+  await assert.rejects(call(runner, "plan_read", prepare), /missing/)
+  const skill = { id: "handoff-prompt", name: "Guide", content: " " }
+  skills.push(skill)
+  await assert.rejects(call(runner, "plan_read", prepare), /blank/)
+  assert.deepEqual(await call(runner, "plan_read"), before)
+  skill.content = "registered guidance"
+  const prepared = await call(runner, "plan_read", prepare)
+  assert.deepEqual(Object.keys(prepared).slice(0, 3), ["guidance", "handoff_prompt", "next"])
+  assert.deepEqual(prepared.next, before.next)
+  assert.equal(prepared.handoff_prompt, skill.content)
+  assert.match(prepared.guidance, /task_start.handoff/)
   runner.cancel = new AbortController()
   await assert.rejects(call(runner, "task_start", stage), { name: "AbortError" })
   delete runner.cancel
