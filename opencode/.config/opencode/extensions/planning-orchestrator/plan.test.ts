@@ -207,6 +207,74 @@ async function repo(t: TestContext) {
   return { root, store: new PlanStore(root), path: join(root, ".planning-orchestrator.json") }
 }
 
+test("per-plan writes preserve history and serialize edits at the original path", async (t) => {
+  const { root, store } = await repo(t)
+  const dir = join(root, ".opencode-plans")
+  const exclude = join(root, ".git/info/exclude")
+  await writeFile(exclude, "# existing")
+  const create = (at: number) =>
+    store.updatePlan(async (entry) => {
+      assert.equal(entry, null)
+      const plan = { ...newPlan(draft(), "session", "main"), created_at: at, modified_at: at }
+      return { plan, result: plan }
+    })
+  const a = await create(100)
+  await store.updatePlan(async (entry) => {
+    assert.ok(entry)
+    assert.equal(entry.plan.id, a.id)
+    entry.plan.status = "CANCELLED"
+    return { plan: entry.plan, result: null }
+  })
+  const first = join(dir, "test-100.json")
+  const history = await readFile(first)
+  await assert.rejects(create(100), /retry next second/)
+  assert.deepEqual(await readFile(first), history)
+  const b = await create(101)
+  const second = join(dir, "test-101.json")
+  const edit = (writer: PlanStore, title?: string) =>
+    writer.updatePlan(async (entry) => {
+      assert.ok(entry)
+      assert.equal(entry.basename, "test-101.json")
+      assert.equal(entry.plan.id, b.id)
+      if (title) entry.plan.title = title
+      entry.plan.revision++
+      return { plan: entry.plan, result: entry.plan.revision }
+    })
+  assert.equal(await edit(store, "Changed"), 2)
+  const revisions = await Promise.all([edit(store), edit(new PlanStore(root))])
+  assert.deepEqual(
+    revisions.sort((a, b) => a - b),
+    [3, 4],
+  )
+  const before = await readFile(second, "utf8")
+  assert.deepEqual(JSON.parse(before), { ...b, title: "Changed", revision: 4 })
+  for (const change of [{ title: " " }, { id: a.id }, { created_at: 102 }]) {
+    await assert.rejects(
+      store.updatePlan(async (entry) => {
+        assert.ok(entry)
+        return { plan: Object.assign(entry.plan, change), result: null }
+      }),
+    )
+  }
+  await assert.rejects(
+    store.updatePlan(async (entry) => {
+      assert.ok(entry)
+      entry.plan.stages[1].tasks[0].id = a.id
+      return { plan: entry.plan, result: null }
+    }),
+    /Duplicate ID/,
+  )
+  assert.equal(await readFile(second, "utf8"), before)
+  assert.equal(await edit(store), 5)
+  assert.deepEqual(await readFile(first), history)
+  assert.deepEqual((await readdir(dir)).sort(), ["test-100.json", "test-101.json"])
+  assert.equal((await stat(dir)).mode & 0o777, 0o700)
+  for (const file of [first, second]) assert.equal((await stat(file)).mode & 0o777, 0o600)
+  assert.equal(await readFile(exclude, "utf8"), "# existing\n/.opencode-plans/\n")
+  await writeFile(join(dir, "crash.tmp"), "partial")
+  assert.equal(git(root, "status", "--porcelain", "-uall"), "")
+})
+
 test("discovery is inert and ignores legacy state", async (t) => {
   const { root, store, path } = await repo(t)
   await writeFile(path, "broken")

@@ -1,6 +1,16 @@
 import { execFile } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { constants, lstat, mkdir, open, readdir, rename, rmdir, unlink } from "node:fs/promises"
+import {
+  constants,
+  link,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  rename,
+  rmdir,
+  unlink,
+} from "node:fs/promises"
 import { dirname, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { isDeepStrictEqual, promisify } from "node:util"
@@ -377,26 +387,33 @@ export class PlanStore {
     if (!info.isDirectory()) throw new Error(`Expected plan directory: ${dir}`)
 
     const entries: PlanEntry[] = []
-    const owners = new Map<string, string>()
-    let current: string | undefined
     for (const basename of await readdir(dir)) {
       if (!basename.endsWith(".json")) continue
       const path = resolve(dir, basename)
       const plan = await readPlan(path, basename)
+      entries.push({ basename, plan })
+    }
+    this.validateEntries(entries)
+    return entries
+  }
+
+  private validateEntries(entries: PlanEntry[]) {
+    const owners = new Map<string, string>()
+    let current: string | undefined
+    for (const entry of entries) {
+      const path = resolve(this.root, directory, entry.basename)
+      const plan = entry.plan
       for (const node of [plan, ...plan.stages.flatMap((stage) => [stage, ...stage.tasks])]) {
         const key = node.id.toLowerCase()
         const owner = owners.get(key)
         if (owner) throw new Error(`Duplicate ID: ${owner} and ${path}`)
         owners.set(key, path)
       }
-      const entry = { basename, plan }
       if (unfinished(entry)) {
         if (current) throw new Error(`Multiple unfinished plans: ${current} and ${path}`)
         current = path
       }
-      entries.push(entry)
     }
-    return entries
   }
 
   async read(): Promise<PlanFile> {
@@ -415,7 +432,7 @@ export class PlanStore {
     }
   }
 
-  private async exclude(path: string, temp: string) {
+  private async exclude(path: string, rules: string[], final: string, temp: string) {
     await mkdir(dirname(path), { recursive: true })
     const handle = await open(
       path,
@@ -433,11 +450,11 @@ export class PlanStore {
     } finally {
       await handle.close()
     }
-    await this.git("check-ignore", "-q", "--", filename)
+    await this.git("check-ignore", "-q", "--", final)
     await this.git("check-ignore", "-q", "--", temp)
   }
 
-  async update<T>(fn: (file: PlanFile) => T | Promise<T>): Promise<T> {
+  private async locked<T>(fn: (exclude: string) => Promise<T>): Promise<T> {
     const exclude = resolve(this.root, await this.git("rev-parse", "--git-path", "info/exclude"))
     const lock = resolve(dirname(exclude), "..", "planning-orchestrator.lock")
     const deadline = Date.now() + 15000
@@ -457,11 +474,62 @@ export class PlanStore {
       }
     }
     try {
+      return await fn(exclude)
+    } finally {
+      await rmdir(lock)
+    }
+  }
+
+  async updatePlan<T>(
+    fn: (entry: PlanEntry | null) => Promise<{ plan: Plan; result: T }>,
+  ): Promise<T> {
+    return this.locked(async (exclude) => {
+      const entries = await this.discover()
+      const current = currentPlan(entries)
+      const update = await fn(structuredClone(current))
+      const plan = PlanSchema.parse(update.plan)
+      if (current && (plan.id !== current.plan.id || plan.created_at !== current.plan.created_at))
+        throw new Error("Cannot change plan ID or creation time")
+      const basename = current?.basename ?? planFilename(plan.title, plan.created_at)
+      this.validateEntries([...entries.filter((entry) => entry !== current), { basename, plan }])
+
+      const dir = resolve(this.root, directory)
+      await mkdir(dir, { recursive: true, mode: 0o700 })
+      if (!(await lstat(dir)).isDirectory()) throw new Error(`Expected plan directory: ${dir}`)
+      const final = resolve(dir, basename)
+      const temp = resolve(dir, `${randomUUID()}.tmp`)
+      await this.exclude(exclude, [`/${directory}/`], final, temp)
+      const handle = await open(temp, "wx", 0o600)
+      try {
+        try {
+          await handle.writeFile(`${JSON.stringify(plan, null, 2)}\n`)
+        } finally {
+          await handle.close()
+        }
+        if (current) await rename(temp, final)
+        else {
+          // A hard link publishes the complete file without replacing a colliding plan.
+          await link(temp, final).catch((error) => {
+            if (error.code !== "EEXIST") throw error
+            throw new Error(`Plan ${basename} already exists; retry next second`)
+          })
+        }
+      } finally {
+        await unlink(temp).catch((error) => {
+          if (error.code !== "ENOENT") throw error
+        })
+      }
+      return update.result
+    })
+  }
+
+  async update<T>(fn: (file: PlanFile) => T | Promise<T>): Promise<T> {
+    return this.locked(async (exclude) => {
       const file = await this.read()
       const result = await fn(file)
       const validated = FileSchema.parse(file)
       const tempName = `${filename}.${randomUUID()}.tmp`
-      await this.exclude(exclude, tempName)
+      await this.exclude(exclude, rules, filename, tempName)
       const data = `${JSON.stringify(validated, null, 2)}\n`
       const temp = resolve(this.root, tempName)
       const handle = await open(temp, "wx", 0o600)
@@ -477,9 +545,7 @@ export class PlanStore {
         throw error
       }
       return result
-    } finally {
-      await rmdir(lock)
-    }
+    })
   }
 }
 
