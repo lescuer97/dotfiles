@@ -47,7 +47,7 @@ export async function approvalPaths(directory: string, stage?: StageRef): Promis
   const root = await realpath(directory)
   const paths = [
     root,
-    join(root, ".planning-orchestrator.json"),
+    join(root, ".opencode-plans"),
     await git(root, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"),
     await gitDirectory(root),
   ]

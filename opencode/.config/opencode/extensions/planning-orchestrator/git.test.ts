@@ -58,6 +58,19 @@ async function fixture(t: TestContext) {
   return { root, base, stage, path: stage.worktree_path }
 }
 
+test("approval paths add only the validated worktree for a stage", async (t) => {
+  const { root, stage, path } = await fixture(t)
+  const paths = [
+    root,
+    join(root, ".opencode-plans"),
+    join(root, ".git", "info", "exclude"),
+    join(root, ".git"),
+  ]
+  assert.deepEqual(await approvalPaths(root), paths)
+  assert.deepEqual(await approvalPaths(root, stage), [...paths, path])
+  await assert.rejects(approvalPaths(root, { ...stage, worktree_path: `${path}-other` }), /Invalid/)
+})
+
 test("legacy approval and validation accept only the recorded sibling", async (t) => {
   const { dir, root, base, id } = await repository(t)
   const worktree_path = join(dir, `repo-stage-${id}`)

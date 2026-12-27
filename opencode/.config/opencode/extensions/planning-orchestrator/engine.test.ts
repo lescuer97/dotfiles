@@ -300,7 +300,7 @@ test("owner dispatch, reload, review and integration", async (t) => {
     new Set(permissions.get("task_start")),
     new Set([
       directory,
-      join(directory, ".planning-orchestrator.json"),
+      join(directory, ".opencode-plans"),
       join(directory, ".git"),
       join(directory, ".git", "info", "exclude"),
       worktree,
