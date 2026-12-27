@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { constants, mkdir, open, rename, rmdir, unlink } from "node:fs/promises"
+import { constants, lstat, mkdir, open, readdir, rename, rmdir, unlink } from "node:fs/promises"
 import { dirname, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { isDeepStrictEqual, promisify } from "node:util"
@@ -302,6 +302,56 @@ export function nextTask(plan: Plan, stage: Stage): Task | undefined {
 const git = promisify(execFile)
 const filename = ".planning-orchestrator.json"
 const rules = [`/${filename}`, `/${filename}.*.tmp`]
+const directory = ".opencode-plans"
+
+export type PlanEntry = { basename: string; plan: Plan }
+
+function unfinished({ plan }: PlanEntry) {
+  return plan.status !== "COMPLETED" && plan.status !== "CANCELLED"
+}
+
+export function currentPlan(entries: readonly PlanEntry[]): PlanEntry | null {
+  return entries.find(unfinished) ?? null
+}
+
+export function sessionPlan(entries: readonly PlanEntry[], sessionID: string): PlanEntry | null {
+  let latest: PlanEntry | null = null
+  for (const entry of entries) {
+    if (entry.plan.session_id !== sessionID) continue
+    if (unfinished(entry)) return entry
+    if (
+      !latest ||
+      entry.plan.created_at > latest.plan.created_at ||
+      (entry.plan.created_at === latest.plan.created_at && entry.basename > latest.basename)
+    )
+      latest = entry
+  }
+  return latest
+}
+
+async function readPlan(path: string, basename: string): Promise<Plan> {
+  if (!PlanFilenameSchema.safeParse(basename).success)
+    throw new Error(`Invalid plan filename: ${path}`)
+  if (!(await lstat(path)).isFile()) throw new Error(`Expected regular plan file: ${path}`)
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    if (!(await handle.stat()).isFile()) throw new Error(`Expected regular plan file: ${path}`)
+    const data = await handle.readFile("utf8")
+    let value: unknown
+    try {
+      value = JSON.parse(data)
+    } catch {
+      throw new Error(`Invalid JSON: ${path}`)
+    }
+    const parsed = PlanSchema.safeParse(value)
+    if (!parsed.success) throw new Error(`Invalid plan schema: ${path}`)
+    if (!basename.endsWith(`-${parsed.data.created_at}.json`))
+      throw new Error(`Plan timestamp mismatch: ${path}`)
+    return parsed.data
+  } finally {
+    await handle.close()
+  }
+}
 
 export class PlanStore {
   private root: string
@@ -314,6 +364,39 @@ export class PlanStore {
 
   private async git(...args: string[]) {
     return (await git("git", args, { cwd: this.root })).stdout.trimEnd()
+  }
+
+  async discover(): Promise<PlanEntry[]> {
+    const dir = resolve(this.root, directory)
+    const tracked = await this.git("ls-files", "--cached", "-z", "--", directory)
+    if (tracked) throw new Error(`Tracked plan state: ${tracked.split("\0")[0]}`)
+    const info = await lstat(dir).catch((error) => {
+      if (error.code !== "ENOENT") throw error
+    })
+    if (!info) return []
+    if (!info.isDirectory()) throw new Error(`Expected plan directory: ${dir}`)
+
+    const entries: PlanEntry[] = []
+    const owners = new Map<string, string>()
+    let current: string | undefined
+    for (const basename of await readdir(dir)) {
+      if (!basename.endsWith(".json")) continue
+      const path = resolve(dir, basename)
+      const plan = await readPlan(path, basename)
+      for (const node of [plan, ...plan.stages.flatMap((stage) => [stage, ...stage.tasks])]) {
+        const key = node.id.toLowerCase()
+        const owner = owners.get(key)
+        if (owner) throw new Error(`Duplicate ID: ${owner} and ${path}`)
+        owners.set(key, path)
+      }
+      const entry = { basename, plan }
+      if (unfinished(entry)) {
+        if (current) throw new Error(`Multiple unfinished plans: ${current} and ${path}`)
+        current = path
+      }
+      entries.push(entry)
+    }
+    return entries
   }
 
   async read(): Promise<PlanFile> {

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type TestContext, test } from "node:test"
 import {
+  currentPlan,
   type Draft,
   DraftSchema,
   FileSchema,
@@ -16,6 +17,7 @@ import {
   PlanStore,
   readyStages,
   revisePlan,
+  sessionPlan,
 } from "./plan.ts"
 
 function draft(): Draft {
@@ -204,6 +206,113 @@ async function repo(t: TestContext) {
   git(root, "init", "-q")
   return { root, store: new PlanStore(root), path: join(root, ".planning-orchestrator.json") }
 }
+
+test("discovery is inert and ignores legacy state", async (t) => {
+  const { root, store, path } = await repo(t)
+  await writeFile(path, "broken")
+  const before = await readdir(root)
+  const exclude = join(root, ".git/info/exclude")
+  const rules = await readFile(exclude, "utf8")
+  assert.deepEqual(await store.discover(), [])
+  assert.deepEqual(await readdir(root), before)
+  assert.equal(await readFile(exclude, "utf8"), rules)
+  assert.equal(await readFile(path, "utf8"), "broken")
+})
+
+test("discovery selects unfinished work and session history by seconds then basename", async (t) => {
+  const { root, store } = await repo(t)
+  const dir = join(root, ".opencode-plans")
+  await mkdir(dir)
+  await writeFile(join(dir, "a-10.json.crash.tmp"), "broken")
+  await writeFile(join(dir, "notes"), "broken")
+  async function seed(
+    name: string,
+    session: string,
+    status: "COMPLETED" | "CANCELLED" | "PAUSED",
+    at: number,
+  ) {
+    const plan = { ...newPlan(draft(), session, "main"), status, created_at: at }
+    await writeFile(join(dir, planFilename(name, at)), JSON.stringify(plan))
+    return plan
+  }
+  const winner = await seed("z", "history", "CANCELLED", 10)
+  await seed("a", "history", "COMPLETED", 10)
+  await seed("zz", "history", "COMPLETED", 9)
+  await seed("later", "owner", "COMPLETED", 11)
+  assert.equal(currentPlan(await store.discover()), null)
+  const paused = await seed("original", "owner", "PAUSED", 8)
+  const entries = await store.discover()
+  assert.deepEqual(currentPlan(entries), { basename: "original-8.json", plan: paused })
+  assert.deepEqual(sessionPlan(entries, "owner"), currentPlan(entries))
+  assert.equal(sessionPlan(entries, "unrelated"), null)
+  for (const order of [entries, [...entries].reverse()])
+    assert.deepEqual(sessionPlan(order, "history"), { basename: "z-10.json", plan: winner })
+})
+
+test("discovery rejects unsafe or invalid paths without echoing content", async (t) => {
+  for (const kind of [
+    "directory link",
+    "file link",
+    "nonregular",
+    "tracked",
+    "filename",
+    "JSON",
+    "schema",
+    "timestamp",
+  ]) {
+    await t.test(kind, async (t) => {
+      const { root, store } = await repo(t)
+      const dir = join(root, ".opencode-plans")
+      const path = join(dir, kind === "filename" ? "Bad-1.json" : "a-1.json")
+      const plan = {
+        ...newPlan(draft(), "private-value", "main"),
+        created_at: kind === "timestamp" ? 2 : 1,
+      }
+      if (kind === "directory link") await symlink(root, dir)
+      else {
+        await mkdir(dir)
+        if (kind === "file link") await symlink("missing", path)
+        else if (kind === "nonregular") await mkdir(path)
+        else {
+          if (kind === "schema") Object.assign(plan, { "private-value": true })
+          await writeFile(path, kind === "JSON" ? "private-value" : JSON.stringify(plan))
+          if (kind === "tracked") git(root, "add", "-f", "--", path)
+        }
+      }
+      await assert.rejects(store.discover(), (error: Error) => {
+        const expected = kind === "directory link" ? dir : path.slice(root.length + 1)
+        assert.ok(error.message.includes(expected))
+        assert.doesNotMatch(error.message, /private-value/)
+        return true
+      })
+    })
+  }
+})
+
+test("discovery names both conflicting files", async (t) => {
+  for (const kind of ["plan", "stage", "task", "unfinished"]) {
+    await t.test(kind, async (t) => {
+      const { root, store } = await repo(t)
+      const dir = join(root, ".opencode-plans")
+      await mkdir(dir)
+      const a = newPlan(draft(), "one", "main")
+      const b = newPlan(draft(), "two", "main")
+      a.created_at = b.created_at = 1
+      b.status = kind === "unfinished" ? "ACTIVE" : "COMPLETED"
+      if (kind === "plan") b.id = a.id
+      if (kind === "stage") b.stages[1].id = a.stages[0].tasks[0].id
+      if (kind === "task") b.stages[1].tasks[0].id = a.id
+      await writeFile(join(dir, "a-1.json"), JSON.stringify(a))
+      await writeFile(join(dir, "b-1.json"), JSON.stringify(b))
+      await assert.rejects(store.discover(), (error: Error) => {
+        assert.match(error.message, kind === "unfinished" ? /unfinished/ : /Duplicate ID/)
+        assert.match(error.message, /a-1\.json/)
+        assert.match(error.message, /b-1\.json/)
+        return true
+      })
+    })
+  }
+})
 
 test("read is inert; updates serialize across stores, validate and exclude once", async (t) => {
   const { root, store, path } = await repo(t)
