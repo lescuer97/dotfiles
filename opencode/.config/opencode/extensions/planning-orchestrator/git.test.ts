@@ -68,21 +68,9 @@ test("approval paths add only the validated worktree for a stage", async (t) => 
   ]
   assert.deepEqual(await approvalPaths(root), paths)
   assert.deepEqual(await approvalPaths(root, stage), [...paths, path])
-  await assert.rejects(approvalPaths(root, { ...stage, worktree_path: `${path}-other` }), /Invalid/)
-})
-
-test("legacy approval and validation accept only the recorded sibling", async (t) => {
-  const { dir, root, base, id } = await repository(t)
-  const worktree_path = join(dir, `repo-stage-${id}`)
-  const branch = `stage/${id}`
-  git(root, "worktree", "add", "-q", "-b", branch, worktree_path)
-  const stage = { id, branch, worktree_path, base_commit: base }
-  assert.ok((await approvalPaths(root, stage)).includes(worktree_path))
-  assert.equal(await taskHead(root, stage), base)
-  const forged = { ...stage, worktree_path: `${worktree_path}-other` }
-  await assert.rejects(approvalPaths(root, forged), /Invalid/)
-  await assert.rejects(taskHead(root, forged), /Invalid/)
-  await assert.rejects(approvalPaths(root, { id, worktree_path }), /Invalid/)
+  const sibling = { ...stage, worktree_path: `${root}-stage-${stage.id}` }
+  await assert.rejects(approvalPaths(root, sibling), /Invalid stage path/)
+  await assert.rejects(taskHead(root, sibling), /Invalid stage path/)
 })
 
 test("dirty checkouts and redirected storage cannot create worktrees", async (t) => {

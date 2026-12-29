@@ -50,12 +50,12 @@ export type Draft = z.infer<typeof draft>
 
 export const StatusSchema = z.enum(["DONE", "ACTIVE", "NOT_STARTED"])
 export const TaskSchema = taskDraft.extend({
-  agent: agent.default("worker"),
+  agent,
   id,
   status: StatusSchema,
   blocked_by: z.array(id),
-  attempts: z.int().nonnegative().default(0),
-  commits: z.array(text).default([]),
+  attempts: z.int().nonnegative(),
+  commits: z.array(text),
   session_id: optional,
   base_commit: optional,
   result: optional,
@@ -209,10 +209,14 @@ function buildStages(input: Draft, previous: Stage[]): Stage[] {
         if (!owner) throw new Error(`Unknown task: ${name}`)
         if (owner !== stage.name) blockers.add(owner)
       }
+      const old = oldTasks.get(task.name)
       return TaskSchema.parse({
         status: "NOT_STARTED",
-        ...oldTasks.get(task.name),
+        attempts: 0,
+        commits: [],
+        ...old,
         ...task,
+        agent: task.agent ?? old?.agent ?? "worker",
         id: lookup(ids, task.name),
         blocked_by: task.blocked_by.map((name) => lookup(ids, name)),
       })

@@ -25,7 +25,7 @@ Each Git checkout stores one standalone plan per file at its root under `.openco
 
 Only one plan per checkout can be unfinished. Plain `plan_read {}` returns `{ plan: null }` when none is unfinished. The session overview shows that session's unfinished plan, otherwise its newest completed or cancelled plan by `created_at` (greatest basename in byte order breaks ties). It shows nothing for an unavailable session or one without plans.
 
-The plugin leaves old `.planning-orchestrator.json` files alone, with no migration or fallback. Git's local `info/exclude` is not secret storage. Keep secrets out and never edit plans by hand: malformed plans block mutations. There is no parallel Markdown plan. Switch to Build if Plan mode blocks saving.
+Git's local `info/exclude` is not secret storage. Keep secrets out and never edit plans by hand: malformed plans block mutations. There is no parallel Markdown plan. Switch to Build if Plan mode blocks saving.
 
 Example requests, before and after reviewing the draft:
 
@@ -35,7 +35,7 @@ Example requests, before and after reviewing the draft:
 
 ## Main-agent workflow
 
-Draft tasks accept `agent?: "worker" | "security" | "explore"`. Omission means `worker` for new or legacy tasks and preserves saved assignments on edits. Only pending tasks can change roles. Example: T1 (`explore`) searches for callers, T2 (`worker`, blocked by T1) implements and verifies, T3 (`security`, blocked by T2) audits the verified change. Both specialists are read-only: prepare review as usual and finish at the unchanged clean SHA with `no_changes: true`.
+Draft tasks accept `agent?: "worker" | "security" | "explore"`. Omission means `worker` for new tasks and preserves saved assignments on edits. Saved tasks require `agent`, `attempts` and `commits`. Only pending tasks can change roles. Example: T1 (`explore`) searches for callers, T2 (`worker`, blocked by T1) implements and verifies, T3 (`security`, blocked by T2) audits the verified change. Both specialists are read-only: prepare review as usual and finish at the unchanged clean SHA with `no_changes: true`.
 
 `next` and `newly_eligible` include `agent`. Build needs both `task_start` and `subagent` permission for the planned role. Each child uses the role's stage-worktree configuration. Its configured model takes precedence; otherwise it inherits the owning Build session's model if available, including the variant. Dispatch accepts no role or model override. If the registry fails to load or the role is unavailable, resolve the issue and resume the stage rather than substituting another agent.
 
@@ -54,6 +54,6 @@ Review preparation is separate from `prepare_handoff`. Only the running Build ow
 
 After a server restart or reload, return to the original owning main session, inspect `plan_read {}` and explicitly call `plan_control {action: "resume"}`. Remove a stale `planning-orchestrator.lock` directory in Git's common directory only after confirming no live writer remains.
 
-New stages use `stage/<stage-uuid>` at `~/.local/share/opencode/.worktrees/<repo>-stage-<stage-uuid>`. An absolute `XDG_DATA_HOME` replaces `~/.local/share`. Existing stages recorded at the former sibling path `<repo>-stage-<stage-uuid>` stay there; the plugin neither scans for nor moves them.
+Stages use `stage/<stage-uuid>` at `~/.local/share/opencode/.worktrees/<repo>-stage-<stage-uuid>`. An absolute `XDG_DATA_HOME` replaces `~/.local/share`.
 
 No pushes or automatic cleanup. After partial failures, interruptions or cancellation, inspect remaining sessions, worktrees and branches before retrying.

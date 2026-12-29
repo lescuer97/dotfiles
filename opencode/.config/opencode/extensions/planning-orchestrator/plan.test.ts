@@ -62,13 +62,22 @@ test("discovered plan filenames require a bare basename but no current title", (
   }
 })
 
-test("task roles default only on persistence and freeze when started", () => {
+test("new tasks initialize required stored fields", () => {
+  const plan = newPlan(draft(), "session", "main")
+  const { agent, attempts, commits } = plan.stages[0].tasks[0]
+  assert.deepEqual([agent, attempts, commits], ["worker", 0, []])
+  for (const field of ["agent", "attempts", "commits"]) {
+    const incomplete = structuredClone(plan)
+    Reflect.deleteProperty(incomplete.stages[0].tasks[0], field)
+    assert.throws(() => PlanSchema.parse(incomplete))
+  }
+})
+
+test("task roles persist across edits and freeze when started", () => {
   const input = draft()
   const task = input.stages[0].tasks[0]
   const plan = newPlan(input, "session", "main")
   const saved = plan.stages[0].tasks[0]
-  Reflect.deleteProperty(saved, "agent")
-  assert.equal(PlanSchema.parse(plan).stages[0].tasks[0].agent, "worker")
   for (const agent of ["build", "plan", "general", "custom"]) {
     Object.assign(task, { agent })
     Object.assign(saved, { agent })
@@ -160,6 +169,7 @@ test("revision preserves execution state and protects started work", () => {
   first.status = "ACTIVE"
   first.tasks[0].status = "ACTIVE"
   first.tasks[0].attempts = 1
+  first.tasks[0].commits = ["abc123"]
   assert.deepEqual(PlanSchema.parse(plan), plan)
   first.tasks[0].handoff = "  "
   assert.throws(() => PlanSchema.parse(plan))
@@ -186,7 +196,7 @@ async function repo(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), "plan-"))
   t.after(() => rm(root, { recursive: true, force: true }))
   git(root, "init", "-q")
-  return { root, store: new PlanStore(root), path: join(root, ".planning-orchestrator.json") }
+  return { root, store: new PlanStore(root) }
 }
 
 test("per-plan writes preserve history and serialize edits at the original path", async (t) => {
@@ -257,16 +267,14 @@ test("per-plan writes preserve history and serialize edits at the original path"
   assert.equal(git(root, "status", "--porcelain", "-uall"), "")
 })
 
-test("discovery is inert and ignores legacy state", async (t) => {
-  const { root, store, path } = await repo(t)
-  await writeFile(path, "broken")
+test("discovery is inert", async (t) => {
+  const { root, store } = await repo(t)
   const before = await readdir(root)
   const exclude = join(root, ".git/info/exclude")
   const rules = await readFile(exclude, "utf8")
   assert.deepEqual(await store.discover(), [])
   assert.deepEqual(await readdir(root), before)
   assert.equal(await readFile(exclude, "utf8"), rules)
-  assert.equal(await readFile(path, "utf8"), "broken")
 })
 
 test("discovery selects unfinished work and session history by seconds then basename", async (t) => {

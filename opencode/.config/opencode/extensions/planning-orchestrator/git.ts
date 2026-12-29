@@ -32,11 +32,7 @@ function stageLocation(root: string, stage: StageRef) {
   const name = `${basename(root)}-stage-${id}`
   const xdg = process.env.XDG_DATA_HOME
   const data = xdg && isAbsolute(xdg) ? xdg : join(homedir(), ".local", "share")
-  const legacy = join(dirname(root), name)
-  const worktree_path =
-    stage.base_commit && stage.worktree_path === legacy
-      ? legacy
-      : join(data, "opencode", ".worktrees", name)
+  const worktree_path = join(data, "opencode", ".worktrees", name)
   if (stage.worktree_path !== undefined && stage.worktree_path !== worktree_path) {
     throw new Error("Invalid stage path")
   }
