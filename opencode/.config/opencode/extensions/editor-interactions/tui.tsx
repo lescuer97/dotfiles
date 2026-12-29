@@ -6,6 +6,7 @@ import { promisify } from "node:util"
 import { Plugin } from "@opencode/plugin/tui"
 import { MouseButton } from "@opentui/core"
 import { createSignal, Show } from "solid-js"
+import { reviewRouting } from "./routing"
 import { startQueue } from "./queue"
 import { activate } from "./availability"
 
@@ -68,11 +69,13 @@ export default Plugin.define({
         : undefined
     }
 
-    const queue = origin ? startQueue(async (sessionID, text, signal) => {
-      if (disposed || signal.aborted || sessionID !== currentSessionID()) return "unlinked"
-      const item = await context.client.session.prompt({ sessionID, text, resume: true, delivery: "queue" }, { signal })
-      if (item.sessionID !== sessionID || item.type !== "user" || item.delivery !== "queue" || !item.id) return "api"
-    }) : undefined
+    const routing = reviewRouting(context.client, () => {
+      if (disposed) return
+      const chat = currentSessionID()
+      const directory = currentDirectory()
+      if (chat && directory) return { chat, directory }
+    })
+    const queue = origin ? startQueue(routing.submit) : undefined
 
     function showError(message: string) {
       if (!disposed) context.ui.toast.show({ title, message, variant: "error" })
@@ -119,9 +122,14 @@ export default Plugin.define({
         }
 
         failure = "Could not link or focus the review window."
+        const destination = await routing.open(chat && directory && queue?.path ? { chat, directory } : undefined,
+          AbortSignal.timeout(4000))
+        if (disposed) return
+        if (chat !== currentSessionID() || directory !== currentDirectory()) return showError("Chat or location changed. Try again.")
+        if (chat && !destination) showError("Queue disconnected. Verify the chat or active task and reopen Review changes.")
         await run("tmux", [
           "set-option", "-w", "-t", reviewTarget, reviewRootOption, marker,
-          ";", "set-option", "-w", "-t", reviewTarget, reviewQueueOption, chat && queue?.path ? `${chat} ${queue.path}` : "",
+          ";", "set-option", "-w", "-t", reviewTarget, reviewQueueOption, destination && queue?.path ? `${destination} ${queue.path}` : "",
           ";", "select-window", "-t", reviewTarget,
         ])
       } catch {
