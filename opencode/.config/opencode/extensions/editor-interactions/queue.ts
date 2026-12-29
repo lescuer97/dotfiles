@@ -3,8 +3,9 @@ import { mkdtempSync, rmdirSync, unlinkSync } from "node:fs"
 import { createServer, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { isAbsolute, join } from "node:path"
-import { report } from "./diagnostics.ts"
+import { createLogger } from "../shared/log.ts"
 
+const logger = createLogger("editor-interactions")
 const maxLine = 16 * 1024
 type Rejection = "unlinked" | "api"
 
@@ -26,11 +27,11 @@ export function startQueue(
     sockets.add(socket)
     const request = new AbortController()
     const timer = setTimeout(() => {
-      report("queue.timeout", "error")
+      logger.error("queue.timeout")
       socket.destroy()
     }, 6000)
     socket.on("error", () => {
-      report("queue.socket-failed", "error")
+      logger.error("queue.socket-failed")
       socket.destroy()
     })
     socket.once("close", () => {
@@ -41,10 +42,10 @@ export function startQueue(
 
     function reply(error?: Rejection | "invalid") {
       if (socket.destroyed) return
-      if (error === "invalid") report("queue.invalid", "error")
-      else if (error === "unlinked") report("queue.unlinked")
-      else if (error) report("queue.api-failed", "error")
-      else report("queue.accepted")
+      if (error === "invalid") logger.error("queue.invalid")
+      else if (error === "unlinked") logger.debug("queue.unlinked")
+      else if (error) logger.error("queue.api-failed")
+      else logger.debug("queue.accepted")
       socket.end(JSON.stringify(error ? { ok: false, error } : { ok: true }) + "\n")
     }
 
@@ -82,7 +83,7 @@ export function startQueue(
         || typeof text !== "string" || !text.trim() || /[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(text)) {
         return reply("invalid")
       }
-      report("queue.submit")
+      logger.debug("queue.submit")
       void submit(sessionID, text, request.signal).then(reply, () => reply("api"))
     })
   })
@@ -91,7 +92,7 @@ export function startQueue(
   function dispose() {
     if (stopped) return
     stopped = true
-    report("queue.disposed")
+    logger.debug("queue.disposed")
     for (const socket of sockets) socket.destroy()
     server.close(() => {
       try { unlinkSync(path) } catch { /* The listener normally unlinks its socket. */ }
@@ -101,7 +102,7 @@ export function startQueue(
 
   server.maxConnections = 8
   server.on("error", () => {
-    report("queue.listen-failed", "error")
+    logger.error("queue.listen-failed")
     dispose()
   })
   try {

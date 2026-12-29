@@ -1,7 +1,7 @@
 import { isAbsolute } from "node:path"
-import { debuglog } from "node:util"
+import { createLogger } from "../shared/log.ts"
 
-const debug = debuglog("editor-interactions")
+const logger = createLogger("editor-interactions")
 
 export function activate(options: {
   directorySignal: [() => string | undefined, (directory: string | undefined) => void]
@@ -16,7 +16,7 @@ export function activate(options: {
   review: () => Promise<void>
 }) {
   const { tmux, pane, run } = options
-  debug("activation %s", tmux ? "active" : "outside-tmux")
+  logger.debug("activation", { state: tmux ? "active" : "outside-tmux" })
   if (!tmux) return
   const sessionIndex = /,\d+,(\d+)$/.exec(tmux)?.[1]
   const origin = pane && /^%\d+$/.test(pane) ? pane : undefined
@@ -28,9 +28,9 @@ export function activate(options: {
   const last = new Map<string, string>()
 
   function report(event: string, state: string) {
-    if (!debug.enabled || last.get(event) === state) return
+    if (!logger.enabled || last.get(event) === state) return
     last.set(event, state)
-    debug("%s %s", event, state)
+    logger.debug(event, { state })
   }
 
   function currentDirectory() {

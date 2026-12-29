@@ -109,8 +109,11 @@ test("overlapping polls skip pending checks, location changes and disposal disca
   assert.equal(run.mock.callCount(), 6)
 })
 
-test("debug diagnostics are opt-in, deduplicated and payload-free", () => {
+test("extension diagnostics are independently selected, deduplicated and payload-free", () => {
   const script = `
+    import assert from "node:assert/strict"
+    import { newPlan } from "../planning-orchestrator/plan.ts"
+    assert.throws(() => newPlan({ title: "private-title", stages: [] }, "private-id", "private-branch"))
     import { createSignal } from "solid-js"
     import { activate } from "./availability.ts"
     const options = (${fixture.toString()})()
@@ -122,16 +125,29 @@ test("debug diagnostics are opt-in, deduplicated and payload-free", () => {
     await actions.refresh()
     actions.dispose()
   `
-  for (const section of ["", "editor-interactions"]) {
+  const editor = "editor-interactions"
+  const planner = "planning-orchestrator"
+  for (const section of ["", editor, planner, [editor, planner].join(",")]) {
     const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
       cwd: import.meta.dirname,
       encoding: "utf8", env: { NODE_DEBUG: section },
     })
     assert.equal(result.status, 0, result.stderr)
     assert.equal(result.stdout, "")
-    assert.deepEqual(result.stderr.replace(/^EDITOR-INTERACTIONS \d+: /gm, "").trim().split("\n"), section ? [
-      "activation active", "check dirty", "refresh applied", "availability visible",
-      "check tmux-failed", "availability hidden", "refresh stopped",
-    ] : [""])
+    assert.doesNotMatch(result.stderr, /private-/)
+    const records = result.stderr === "" ? [] : result.stderr.trimEnd().split("\n").map(line => {
+      const { time, ...record } = JSON.parse(line)
+      assert.equal(time, new Date(time).toISOString())
+      return record
+    })
+    assert.deepEqual(records, [
+      ...(section.includes(planner) ? [
+        { extension: planner, level: "debug", event: "plan.create.failed", phase: "build" },
+      ] : []),
+      ...(section.includes(editor) ? [
+        ["activation", "active"], ["check", "dirty"], ["refresh", "applied"], ["availability", "visible"],
+        ["check", "tmux-failed"], ["availability", "hidden"], ["refresh", "stopped"],
+      ].map(([event, state]) => ({ extension: editor, level: "debug", event, state })) : []),
+    ])
   }
 })

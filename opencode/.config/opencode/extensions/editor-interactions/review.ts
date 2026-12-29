@@ -1,8 +1,9 @@
 import { Buffer } from "node:buffer"
 import { isAbsolute } from "node:path"
-import { report } from "./diagnostics.ts"
+import { createLogger } from "../shared/log.ts"
 import type { reviewRouting } from "./routing"
 
+const logger = createLogger("editor-interactions")
 export const title = "Review changes"
 const reviewRootOption = "@opencode-review-root"
 const reviewQueueOption = "@opencode-queue"
@@ -10,7 +11,7 @@ const reviewQueueOption = "@opencode-queue"
 type Run = (file: string, args: string[], cwd?: string) => Promise<string>
 
 async function findReviewWindow(run: Run, session: string, root: string, marker: string) {
-  report("review.lookup")
+  logger.debug("review.lookup")
   const option = `#{${reviewRootOption}}`
   const windows = (await run("tmux", [
     "list-windows", "-t", session, "-F",
@@ -48,7 +49,7 @@ export function createReview(options: {
   const { run, currentDirectory, currentSessionID, check, refresh, showError, disposed, open } = options
   let opening = false
   async function reviewChanges() {
-    if (opening || disposed()) return report("review.skipped")
+    if (opening || disposed()) return logger.debug("review.skipped")
     opening = true
     let phase = "check"
     let failure = "Could not check the current worktree or tmux session."
@@ -57,12 +58,12 @@ export function createReview(options: {
       const chat = currentSessionID()
       function stale() {
         if (disposed()) {
-          report("review.disposed")
+          logger.debug("review.disposed")
           return true
         }
         const moved = directory !== currentDirectory()
         if (!moved && chat === currentSessionID()) return false
-        report(moved ? "review.location-changed" : "review.chat-changed")
+        logger.debug(moved ? "review.location-changed" : "review.chat-changed")
         showError(moved ? "The active location changed. Try again." : "The active chat changed. Try again.")
         return true
       }
@@ -71,7 +72,7 @@ export function createReview(options: {
       const root = session && directory &&
         (await run("git", ["rev-parse", "--show-toplevel"], directory)).replace(/\n$/, "")
       if (!session || !root || !isAbsolute(root)) {
-        report("review.unavailable", "error")
+        logger.error("review.unavailable")
         return showError("Review needs a live tmux session and a local worktree with changes.")
       }
 
@@ -94,18 +95,18 @@ export function createReview(options: {
           "-F", "#{window_id}", "env", "nvim",
         ], root)).trim()
         if (!/^@\d+$/.test(window)) {
-          report("review.create-failed", "error")
+          logger.error("review.create-failed")
           return showError(failure)
         }
-        report("review.created")
+        logger.debug("review.created")
         reviewTarget = `${session}:${window}`
 
         failure = "Could not finish setting up the detached review window."
         phase = "split"
         await run("tmux", ["split-window", "-hd", "-t", reviewTarget, "env", "lazygit"], root)
-        report("review.split")
+        logger.debug("review.split")
         if (stale()) return
-      } else report("review.reused")
+      } else logger.debug("review.reused")
 
       failure = "Could not link or focus the review window."
       phase = "route"
@@ -120,10 +121,10 @@ export function createReview(options: {
         ";", "set-option", "-w", "-t", reviewTarget, reviewQueueOption, destination && socket ? `${destination} ${socket}` : "",
         ";", "select-window", "-t", reviewTarget,
       ])
-      report(destination && socket ? "review.linked" : "review.cleared")
-      report("review.focused")
+      logger.debug(destination && socket ? "review.linked" : "review.cleared")
+      logger.debug("review.focused")
     } catch {
-      report(`review.${phase}-failed`, "error")
+      logger.error(`review.${phase}-failed`)
       showError(failure)
     } finally {
       opening = false

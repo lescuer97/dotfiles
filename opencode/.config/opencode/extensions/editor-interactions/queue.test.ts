@@ -128,8 +128,8 @@ test("routing failures and rejected payloads expose only safe opt-in events", ()
     }
     const events = result.stderr.trim().split("\n").map(line => {
       const { time, level, event } = JSON.parse(line)
-      assert.equal(line, JSON.stringify({ time: new Date(time).toISOString(), level, event }))
-      assert.ok(level === "debug" || level === "error")
+      assert.equal(line, JSON.stringify({ time: new Date(time).toISOString(), extension: "editor-interactions", level, event }))
+      assert.equal(level, ["queue.invalid", "queue.prompt-failed", "queue.api-failed"].includes(event) ? "error" : "debug")
       return event
     })
     assert.deepEqual(events, [

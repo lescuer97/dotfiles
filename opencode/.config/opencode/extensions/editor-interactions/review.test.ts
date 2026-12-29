@@ -140,6 +140,7 @@ test("review diagnostics are opt-in JSON with only safe event categories", () =>
       const entry = JSON.parse(line)
       assert.deepEqual(entry, {
         time: new Date(entry.time).toISOString(),
+        extension: "editor-interactions",
         level: entry.event === "review.lookup-failed" ? "error" : "debug",
         event: entry.event,
       })
