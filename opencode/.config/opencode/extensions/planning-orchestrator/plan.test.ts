@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -105,6 +105,12 @@ test("authored fields reject blank text but allow manual checks", () => {
 test("derives stage barriers and schedules only ready work", () => {
   const plan = newPlan(draft(), "session", "main")
   const [a, b] = plan.stages
+  assert.equal(plan.revision, 1)
+  assert.equal(plan.status, "DRAFT")
+  for (const stage of plan.stages) {
+    assert.equal(stage.status, "NOT_STARTED")
+    assert.equal(stage.tasks[0].status, "NOT_STARTED")
+  }
   assert.deepEqual(b.blocked_by, [a.id])
   assert.deepEqual(b.tasks[0].blocked_by, [a.tasks[0].id])
   assert.deepEqual(readyStages(plan), [])
@@ -179,6 +185,8 @@ test("revision preserves execution state and protects started work", () => {
   assert.throws(() => DraftSchema.parse(invalid))
   input.stages[1].tasks[0].instructions = "changed"
   const revised = revisePlan(plan, input)
+  assert.equal(revised.id, plan.id)
+  assert.equal(revised.stages[1].id, plan.stages[1].id)
   assert.deepEqual(revised.stages[0], first)
   assert.equal(revised.stages[1].tasks[0].id, plan.stages[1].tasks[0].id)
   assert.equal(revised.stages[1].tasks[0].instructions, "changed")
@@ -198,6 +206,77 @@ async function repo(t: TestContext) {
   git(root, "init", "-q")
   return { root, store: new PlanStore(root) }
 }
+
+test("plan diagnostics are opt-in and distinguish publication from rejection", async (t) => {
+  const sentinel = "sensitive-plan-58a7df"
+  const script = `
+    import assert from "node:assert/strict"
+    import { newPlan, revisePlan, PlanStore } from "./plan.ts"
+    const input = JSON.parse(process.argv[1])
+    const store = new PlanStore(process.env.PLAN_TEST_ROOT)
+    const plan = newPlan(input, input.title, input.title)
+    await store.update(async () => ({ plan, result: null }))
+    const revised = revisePlan(plan, input)
+    await assert.rejects(store.update(async () => {
+      throw new Error(input.title)
+    }), { message: input.title })
+    await assert.rejects(store.update(async () => ({
+      plan: { ...revised, title: " " }, result: null
+    })))
+    await store.update(async () => ({
+      plan: { ...revised, status: "CANCELLED", revision: 2 }, result: null
+    }))
+    const collision = newPlan(input, input.title, input.title)
+    collision.created_at = plan.created_at
+    await assert.rejects(store.update(async () => ({
+      plan: collision, result: null
+    })), /retry next second/)
+  `
+  for (const section of ["", "planning-orchestrator"]) {
+    const { root } = await repo(t)
+    const input = JSON.stringify({ ...draft(), title: sentinel })
+    const child = spawnSync(process.execPath, ["--input-type=module", "-e", script, input], {
+      cwd: import.meta.dirname,
+      encoding: "utf8",
+      env: { ...process.env, NODE_DEBUG: section, PLAN_TEST_ROOT: root },
+    })
+    assert.equal(child.status, 0, child.stderr)
+    assert.equal(child.stdout, "")
+    if (!section) {
+      assert.equal(child.stderr, "")
+      continue
+    }
+    assert.ok(!child.stderr.includes(sentinel))
+    assert.ok(!child.stderr.includes(root))
+    const records = child.stderr
+      .trimEnd()
+      .split("\n")
+      .map((line) => {
+        const { time, level, event, ...fields } = JSON.parse(line)
+        assert.equal(new Date(time).toISOString(), time)
+        assert.equal(level, "debug")
+        assert.equal(typeof event, "string")
+        return { event, fields }
+      })
+    const fieldsFor = (name: string) =>
+      records.filter(({ event }) => event === name).map(({ fields }) => fields)
+    const initial = { status: "DRAFT", revision: 1 }
+    const counts = { ...initial, stages: 2, tasks: 2 }
+    assert.deepEqual(fieldsFor("plan.create.ok")[0], counts)
+    assert.deepEqual(fieldsFor("plan.revise.ok"), [counts])
+    assert.deepEqual(fieldsFor("plan.read.ok")[0], initial)
+    assert.ok(fieldsFor("plan.discover.ok").some(({ entries }) => entries === 1))
+    assert.deepEqual(fieldsFor("plan.update.published"), [
+      { from: "NONE", to: "DRAFT", revision: 1 },
+      { from: "DRAFT", to: "CANCELLED", revision: 2 },
+    ])
+    assert.deepEqual(fieldsFor("plan.update.failed"), [
+      { phase: "callback" },
+      { phase: "validate" },
+      { phase: "publish" },
+    ])
+  }
+})
 
 test("per-plan writes preserve history and serialize edits at the original path", async (t) => {
   const { root, store } = await repo(t)
@@ -247,6 +326,7 @@ test("per-plan writes preserve history and serialize edits at the original path"
         return { plan: Object.assign(entry.plan, change), result: null }
       }),
     )
+    assert.equal(await readFile(second, "utf8"), before)
   }
   await assert.rejects(
     store.update(async (entry) => {

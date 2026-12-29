@@ -13,8 +13,17 @@ import {
 } from "node:fs/promises"
 import { dirname, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
-import { isDeepStrictEqual, promisify } from "node:util"
+import { debuglog, isDeepStrictEqual, promisify } from "node:util"
 import { z } from "zod"
+
+const debug = debuglog("planning-orchestrator")
+
+function log(event: string, fields: Record<string, string | number>) {
+  if (!debug.enabled) return
+  console.error(
+    JSON.stringify({ time: new Date().toISOString(), level: "debug", event, ...fields }),
+  )
+}
 
 const id = z.uuidv4()
 const text = z.string()
@@ -232,39 +241,60 @@ function buildStages(input: Draft, previous: Stage[]): Stage[] {
   })
 }
 
-export function newPlan(input: Draft, sessionID: string, branch: string): Plan {
-  const now = Math.floor(Date.now() / 1000)
-  return PlanSchema.parse({
-    ...input,
-    stages: buildStages(input, []),
-    id: randomUUID(),
-    status: "DRAFT",
-    created_at: now,
-    modified_at: now,
-    revision: 1,
-    session_id: sessionID,
-    target_branch: branch,
+function logDraft(event: "plan.create" | "plan.revise", plan: Plan) {
+  if (!debug.enabled) return
+  log(`${event}.ok`, {
+    status: plan.status,
+    revision: plan.revision,
+    stages: plan.stages.length,
+    tasks: plan.stages.reduce((count, stage) => count + stage.tasks.length, 0),
   })
 }
 
-export function revisePlan(plan: Plan, input: Draft): Plan {
-  const stages = buildStages(input, plan.stages)
-  for (const old of plan.stages) {
-    const next = stages.find((s) => s.id === old.id)
-    checkStageRevision(old, next)
-    for (const task of old.tasks) {
-      if (task.status === "NOT_STARTED" && !task.attempts && !task.commits.length) continue
-      if (
-        !isDeepStrictEqual(
-          task,
-          next?.tasks.find((t) => t.id === task.id),
-        )
-      ) {
-        throw new Error(`Cannot change started task ${task.name}`)
-      }
-    }
+export function newPlan(input: Draft, sessionID: string, branch: string): Plan {
+  try {
+    const now = Math.floor(Date.now() / 1000)
+    const plan = PlanSchema.parse({
+      ...input,
+      stages: buildStages(input, []),
+      id: randomUUID(),
+      status: "DRAFT",
+      created_at: now,
+      modified_at: now,
+      revision: 1,
+      session_id: sessionID,
+      target_branch: branch,
+    })
+    logDraft("plan.create", plan)
+    return plan
+  } catch (error) {
+    log("plan.create.failed", { phase: "build" })
+    throw error
   }
-  return PlanSchema.parse({ ...plan, title: input.title, description: input.description, stages })
+}
+
+export function revisePlan(plan: Plan, input: Draft): Plan {
+  let phase = "build"
+  try {
+    const stages = buildStages(input, plan.stages)
+    phase = "protect"
+    for (const old of plan.stages) {
+      const next = stages.find((s) => s.id === old.id)
+      checkStageRevision(old, next)
+    }
+    phase = "validate"
+    const revised = PlanSchema.parse({
+      ...plan,
+      title: input.title,
+      description: input.description,
+      stages,
+    })
+    logDraft("plan.revise", revised)
+    return revised
+  } catch (error) {
+    log("plan.revise.failed", { phase })
+    throw error
+  }
 }
 
 export function readyStages(plan: Plan): Stage[] {
@@ -357,24 +387,38 @@ export class PlanStore {
   }
 
   async discover(): Promise<PlanEntry[]> {
-    const dir = resolve(this.root, directory)
-    const tracked = await this.git("ls-files", "--cached", "-z", "--", directory)
-    if (tracked) throw new Error(`Tracked plan state: ${tracked.split("\0")[0]}`)
-    const info = await lstat(dir).catch((error) => {
-      if (error.code !== "ENOENT") throw error
-    })
-    if (!info) return []
-    if (!info.isDirectory()) throw new Error(`Expected plan directory: ${dir}`)
+    let phase = "tracked"
+    try {
+      const dir = resolve(this.root, directory)
+      const tracked = await this.git("ls-files", "--cached", "-z", "--", directory)
+      if (tracked) throw new Error(`Tracked plan state: ${tracked.split("\0")[0]}`)
+      phase = "directory"
+      const info = await lstat(dir).catch((error) => {
+        if (error.code !== "ENOENT") throw error
+      })
+      if (!info) {
+        log("plan.discover.ok", { entries: 0 })
+        return []
+      }
+      if (!info.isDirectory()) throw new Error(`Expected plan directory: ${dir}`)
 
-    const entries: PlanEntry[] = []
-    for (const basename of await readdir(dir)) {
-      if (!basename.endsWith(".json")) continue
-      const path = resolve(dir, basename)
-      const plan = await readPlan(path, basename)
-      entries.push({ basename, plan })
+      const entries: PlanEntry[] = []
+      for (const basename of await readdir(dir)) {
+        if (!basename.endsWith(".json")) continue
+        const path = resolve(dir, basename)
+        phase = "read"
+        const plan = await readPlan(path, basename)
+        log("plan.read.ok", { status: plan.status, revision: plan.revision })
+        entries.push({ basename, plan })
+      }
+      phase = "validate"
+      this.validateEntries(entries)
+      log("plan.discover.ok", { entries: entries.length })
+      return entries
+    } catch (error) {
+      log("plan.discover.failed", { phase })
+      throw error
     }
-    this.validateEntries(entries)
-    return entries
   }
 
   private validateEntries(entries: PlanEntry[]) {
@@ -442,22 +486,28 @@ export class PlanStore {
   }
 
   async update<T>(fn: (entry: PlanEntry | null) => Promise<{ plan: Plan; result: T }>): Promise<T> {
+    let phase = "lock"
     return this.locked(async (exclude) => {
+      phase = "discover"
       const entries = await this.discover()
       const current = currentPlan(entries)
+      phase = "callback"
       const update = await fn(structuredClone(current))
+      phase = "validate"
       const plan = PlanSchema.parse(update.plan)
       if (current && (plan.id !== current.plan.id || plan.created_at !== current.plan.created_at))
         throw new Error("Cannot change plan ID or creation time")
       const basename = current?.basename ?? planFilename(plan.title, plan.created_at)
       this.validateEntries([...entries.filter((entry) => entry !== current), { basename, plan }])
 
+      phase = "prepare"
       const dir = resolve(this.root, directory)
       await mkdir(dir, { recursive: true, mode: 0o700 })
       if (!(await lstat(dir)).isDirectory()) throw new Error(`Expected plan directory: ${dir}`)
       const final = resolve(dir, basename)
       const temp = resolve(dir, `${randomUUID()}.tmp`)
       await this.exclude(exclude, final, temp)
+      phase = "write"
       const handle = await open(temp, "wx", 0o600)
       try {
         try {
@@ -465,6 +515,7 @@ export class PlanStore {
         } finally {
           await handle.close()
         }
+        phase = "publish"
         if (current) await rename(temp, final)
         else {
           // A hard link publishes the complete file without replacing a colliding plan.
@@ -473,12 +524,21 @@ export class PlanStore {
             throw new Error(`Plan ${basename} already exists; retry next second`)
           })
         }
+        phase = "cleanup"
+        log("plan.update.published", {
+          from: current?.plan.status ?? "NONE",
+          to: plan.status,
+          revision: plan.revision,
+        })
       } finally {
         await unlink(temp).catch((error) => {
           if (error.code !== "ENOENT") throw error
         })
       }
       return update.result
+    }).catch((error) => {
+      log("plan.update.failed", { phase })
+      throw error
     })
   }
 }
@@ -488,6 +548,17 @@ function checkStageRevision(old: Stage, next: Stage | undefined) {
     const frozen = old.status === "DONE" || old.status === "MERGED"
     if (!next || !isDeepStrictEqual(old, frozen ? next : { ...next, tasks: old.tasks })) {
       throw new Error(`Cannot change started stage ${old.name}`)
+    }
+  }
+  for (const task of old.tasks) {
+    if (task.status === "NOT_STARTED" && !task.attempts && !task.commits.length) continue
+    if (
+      !isDeepStrictEqual(
+        task,
+        next?.tasks.find((t) => t.id === task.id),
+      )
+    ) {
+      throw new Error(`Cannot change started task ${task.name}`)
     }
   }
 }
