@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { lstat, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -74,17 +74,72 @@ test("approval paths add only the validated worktree for a stage", async (t) => 
 })
 
 test("dirty checkouts and redirected storage cannot create worktrees", async (t) => {
-  const { dir, root, id } = await repository(t)
+  const { dir, root, id, base } = await repository(t)
   process.env.XDG_DATA_HOME = "relative"
   const data = join(dir, ".local/share/opencode")
   await writeFile(join(root, "dirty"), "")
   await assert.rejects(createStage(root, "main", id), /clean/)
+  assert.equal(git(root, "rev-parse", "HEAD"), base)
   await assert.rejects(lstat(data), { code: "ENOENT" })
   await commit(root, "dirty")
   await mkdir(data, { recursive: true })
   await symlink(dir, join(data, ".worktrees"))
   await assert.rejects(createStage(root, "main", id), /Redirected/)
   await assert.rejects(lstat(join(dir, `repo-stage-${id}`)), { code: "ENOENT" })
+})
+
+test("Git diagnostics are opt-in and contain only fixed outcomes", async (t) => {
+  const { root, id, base } = await repository(t)
+  const script = `
+    import assert from "node:assert/strict"
+    import { createStage, integrateStage } from "./git.ts"
+    const [root, id, base] = process.argv.slice(1)
+    const forged = { id, worktree_path: root + "/private-sentinel" }
+    await assert.rejects(integrateStage(root, "main", forged, base), /Invalid stage path/)
+    if (process.env.NODE_DEBUG) {
+      const stage = { id, ...await createStage(root, "main", id) }
+      await assert.rejects(integrateStage(root, "main", stage, "private-sentinel"), /reverify/)
+      assert.equal(await integrateStage(root, "main", stage, base), base)
+    }
+  `
+  for (const section of ["", "planning-orchestrator"]) {
+    const child = spawnSync(
+      process.execPath,
+      ["--input-type=module", "-e", script, root, id, base],
+      {
+        cwd: import.meta.dirname,
+        encoding: "utf8",
+        env: { ...process.env, NODE_DEBUG: section },
+      },
+    )
+    assert.equal(child.status, 0, child.stderr)
+    assert.equal(child.stdout, "")
+    assert.equal(git(root, "rev-parse", "HEAD"), base)
+    if (!section) {
+      assert.equal(child.stderr, "")
+      continue
+    }
+    const records = child.stderr
+      .trimEnd()
+      .split("\n")
+      .map((line) => {
+        const { time, level, ...record } = JSON.parse(line)
+        assert.equal(new Date(time).toISOString(), time)
+        assert.equal(level, "debug")
+        return record
+      })
+    assert.deepEqual(records, [
+      { event: "git.location.rejected", reason: "path_mismatch" },
+      { event: "git.location.ok" },
+      { event: "git.create.ok" },
+      { event: "git.location.ok" },
+      { event: "git.head.ok" },
+      { event: "git.integrate.rejected", reason: "stale_head" },
+      { event: "git.location.ok" },
+      { event: "git.head.ok" },
+      { event: "git.integrate.ok" },
+    ])
+  }
 })
 
 test("lists task commits oldest first and fast-forwards only the verified head", async (t) => {
@@ -96,6 +151,9 @@ test("lists task commits oldest first and fast-forwards only the verified head",
   const first = await commit(path, "one")
   const head = await commit(path, "two")
   assert.deepEqual(await taskCommits(root, stage, base), [first, head])
+  const forged = { ...stage, worktree_path: root }
+  await assert.rejects(integrateStage(root, "main", forged, head), /Invalid stage path/)
+  assert.equal(git(root, "rev-parse", "HEAD"), base)
   await assert.rejects(integrateStage(root, "main", stage, first), /reverify/)
   assert.equal(git(root, "rev-parse", "HEAD"), base)
   assert.equal(await integrateStage(root, "main", stage, head), head)
@@ -140,9 +198,12 @@ test("rejects forged refs, duplicate locations, dirty trees and wrong branches",
   await assert.rejects(taskHead(root, { ...stage, worktree_path: root }), /Invalid/)
   await assert.rejects(taskHead(root, { ...stage, branch: "main" }), /Invalid/)
   await assert.rejects(integrateStage(root, "other", stage, base), /Expected other/)
+  const head = await commit(path, "pending")
   await writeFile(join(root, "dirty"), "")
   await assert.rejects(createStage(root, "main", randomUUID()), /clean/)
-  await assert.rejects(integrateStage(root, "main", stage, base), /clean/)
+  await assert.rejects(integrateStage(root, "main", stage, head), /clean/)
+  assert.equal(git(root, "rev-parse", "HEAD"), base)
+  assert.equal(git(root, "status", "--porcelain"), "?? dirty")
   await writeFile(join(path, "dirty"), "")
   await assert.rejects(taskHead(root, stage), /clean/)
   git(path, "switch", "-qc", "other")
