@@ -1,7 +1,9 @@
 import type { Plugin } from "@opencode/plugin/tui"
-import { log } from "./log.ts"
+import { createLogger } from "../shared/log.ts"
 import { createEffect, createRoot, createSignal } from "solid-js"
 import { Planning } from "./rpc.ts"
+
+const log = createLogger("planning-orchestrator").debug
 
 function watchPlugins(
   context: Plugin.Context,

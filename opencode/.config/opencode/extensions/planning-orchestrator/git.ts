@@ -3,7 +3,9 @@ import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join } from "node:path"
 import { simpleGit } from "simple-git"
 import { z } from "zod"
-import { log } from "./log.ts"
+import { createLogger } from "../shared/log.ts"
+
+const log = createLogger("planning-orchestrator").debug
 
 export type StageRef = {
   id: string

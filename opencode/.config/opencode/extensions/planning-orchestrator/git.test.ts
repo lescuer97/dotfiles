@@ -123,7 +123,8 @@ test("Git diagnostics are opt-in and contain only fixed outcomes", async (t) => 
       .trimEnd()
       .split("\n")
       .map((line) => {
-        const { time, level, ...record } = JSON.parse(line)
+        const { time, extension, level, ...record } = JSON.parse(line)
+        assert.equal(extension, "planning-orchestrator")
         assert.equal(new Date(time).toISOString(), time)
         assert.equal(level, "debug")
         return record

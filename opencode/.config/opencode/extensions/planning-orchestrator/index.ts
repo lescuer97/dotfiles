@@ -10,7 +10,7 @@ import {
   taskCommits,
   taskHead,
 } from "./git.ts"
-import { log } from "./log.ts"
+import { createLogger } from "../shared/log.ts"
 import {
   currentPlan,
   DraftSchema,
@@ -30,6 +30,7 @@ import { Planning } from "./rpc.ts"
 export * from "./plan.ts"
 export type Status = Task["status"]
 
+const log = createLogger("planning-orchestrator").debug
 const text = z.string().trim().min(1)
 const stage = { stage: text }
 const verified_head = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)

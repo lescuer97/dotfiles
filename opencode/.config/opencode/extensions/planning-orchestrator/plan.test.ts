@@ -252,7 +252,8 @@ test("plan diagnostics are opt-in and distinguish publication from rejection", a
       .trimEnd()
       .split("\n")
       .map((line) => {
-        const { time, level, event, ...fields } = JSON.parse(line)
+        const { time, extension, level, event, ...fields } = JSON.parse(line)
+        assert.equal(extension, "planning-orchestrator")
         assert.equal(new Date(time).toISOString(), time)
         assert.equal(level, "debug")
         assert.equal(typeof event, "string")

@@ -15,7 +15,10 @@ import { dirname, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { isDeepStrictEqual, promisify } from "node:util"
 import { z } from "zod"
-import { debug, log } from "./log.ts"
+import { createLogger } from "../shared/log.ts"
+
+const logger = createLogger("planning-orchestrator")
+const log = logger.debug
 
 const id = z.uuidv4()
 const text = z.string()
@@ -234,7 +237,7 @@ function buildStages(input: Draft, previous: Stage[]): Stage[] {
 }
 
 function logDraft(event: "plan.create" | "plan.revise", plan: Plan) {
-  if (!debug.enabled) return
+  if (!logger.enabled) return
   log(`${event}.ok`, {
     status: plan.status,
     revision: plan.revision,
