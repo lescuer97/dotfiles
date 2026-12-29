@@ -7,6 +7,7 @@ import { Plugin } from "@opencode/plugin/tui"
 import { MouseButton } from "@opentui/core"
 import { createSignal, Show } from "solid-js"
 import { startQueue } from "./queue"
+import { activate } from "./availability"
 
 const exec = promisify(execFile)
 const title = "Review changes"
@@ -44,18 +45,21 @@ async function findReviewWindow(session: string, root: string, marker: string) {
 export default Plugin.define({
   id: "editor-interactions",
   setup(context) {
-    const tmux = process.env.TMUX
-    if (!tmux) return
-
-    const sessionIndex = /,\d+,(\d+)$/.exec(tmux)?.[1]
-    const pane = process.env.TMUX_PANE
-    const origin = pane && /^%\d+$/.test(pane) ? pane : undefined
-    const target = origin ?? (sessionIndex ? `$${sessionIndex}:` : undefined)
-    const [changedDirectory, setChangedDirectory] = createSignal<string>()
-    let localServer: boolean | undefined
-    let refreshing = false
     let opening = false
     let disposed = false
+    const actions = activate({
+      tmux: process.env.TMUX,
+      pane: process.env.TMUX_PANE,
+      location: () => context.location,
+      info: () => context.client.server.info({ signal: AbortSignal.timeout(3000) }),
+      hostname,
+      probe: (pid) => process.kill(pid, 0),
+      run,
+      opening: () => opening,
+      review: reviewChanges,
+    })
+    if (!actions) return
+    const { origin, currentDirectory, check, refresh, available } = actions
 
     function currentSessionID() {
       const route = context.ui.router.current()
@@ -69,49 +73,6 @@ export default Plugin.define({
       const item = await context.client.session.prompt({ sessionID, text, resume: true, delivery: "queue" }, { signal })
       if (item.sessionID !== sessionID || item.type !== "user" || item.delivery !== "queue" || !item.id) return "api"
     }) : undefined
-
-    function currentDirectory() {
-      const location = context.location
-      if (location && !location.workspaceID && isAbsolute(location.directory)) return location.directory
-    }
-
-    function available() {
-      const directory = currentDirectory()
-      return directory !== undefined && directory === changedDirectory()
-    }
-
-    async function check(directory: string) {
-      if (localServer === undefined) {
-        // A remote server may report a directory that also exists on this machine.
-        const info = await context.client.server.info({ signal: AbortSignal.timeout(3000) })
-        localServer = info.hostname === hostname() && Number.isSafeInteger(info.pid) && info.pid > 0
-        if (localServer) {
-          try {
-            process.kill(info.pid, 0)
-          } catch {
-            localServer = false
-          }
-        }
-      }
-      if (!localServer || disposed) return
-
-      const session = (await run("tmux", [
-        "display-message", "-p", ...(target ? ["-t", target] : []), "#{session_id}",
-      ])).trim()
-      if (!/^\$\d+$/.test(session)) return
-
-      const status = await run("git", ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=normal"], directory)
-      if (status) return session
-    }
-
-    async function refresh() {
-      if (refreshing || opening || disposed) return
-      refreshing = true
-      const directory = currentDirectory()
-      const dirty = directory && await check(directory).catch(() => undefined)
-      refreshing = false
-      if (!disposed && directory === currentDirectory()) setChangedDirectory(dirty ? directory : undefined)
-    }
 
     function showError(message: string) {
       if (!disposed) context.ui.toast.show({ title, message, variant: "error" })
@@ -173,13 +134,7 @@ export default Plugin.define({
 
     context.keymap.layer(() => ({
       mode: "global",
-      commands: available() ? [{
-        id: "editor-interactions.neovim",
-        title: "Neovim",
-        palette: true,
-        slash: { name: "neovim" },
-        run: reviewChanges,
-      }] : [],
+      commands: actions.commands(),
     }))
 
     function EditorInteractions() {
@@ -218,12 +173,10 @@ export default Plugin.define({
       ),
     })
 
-    void refresh()
-    const timer = setInterval(() => void refresh(), 2000)
     return () => {
       disposed = true
+      actions.dispose()
       queue?.dispose()
-      clearInterval(timer)
       removeSlot()
     }
   },
