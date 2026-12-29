@@ -21,6 +21,8 @@ export default Plugin.define({
     let disposed = false
     let opening = () => false
     const actions = activate({
+      // The signal must share the renderer's Solid runtime.
+      directorySignal: createSignal<string>(),
       tmux: process.env.TMUX,
       pane: process.env.TMUX_PANE,
       location: () => context.location,

@@ -1,10 +1,10 @@
 import { isAbsolute } from "node:path"
 import { debuglog } from "node:util"
-import { createSignal } from "solid-js"
 
 const debug = debuglog("editor-interactions")
 
 export function activate(options: {
+  directorySignal: [() => string | undefined, (directory: string | undefined) => void]
   tmux?: string
   pane?: string
   location: () => { directory: string; workspaceID?: unknown } | null | undefined
@@ -21,7 +21,7 @@ export function activate(options: {
   const sessionIndex = /,\d+,(\d+)$/.exec(tmux)?.[1]
   const origin = pane && /^%\d+$/.test(pane) ? pane : undefined
   const target = origin ?? (sessionIndex ? `$${sessionIndex}:` : undefined)
-  const [changedDirectory, setChangedDirectory] = createSignal<string>()
+  const [changedDirectory, setChangedDirectory] = options.directorySignal
   let localServer: boolean | undefined
   let refreshing = false
   let disposed = false

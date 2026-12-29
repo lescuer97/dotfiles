@@ -2,10 +2,12 @@ import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { test } from "node:test"
 import { setImmediate } from "node:timers/promises"
+import { createSignal } from "solid-js"
 import { activate } from "./availability.ts"
 
 function fixture() {
   return {
+    directorySignal: createSignal<string>(),
     tmux: "/private-socket,123,4",
     location: () => ({ directory: "/private-path" }),
     info: async () => ({ hostname: "private-host", pid: 123 }),
@@ -55,10 +57,12 @@ test("polls a local live worktree every two seconds and hides on failure", async
   t.mock.timers.enable({ apis: ["setInterval"] })
   const probe = t.mock.fn(fixture().probe)
   const run = t.mock.fn(fixture().run)
-  const actions = activate({ ...fixture(), pane: "%2", run, probe })!
+  const options = fixture()
+  const actions = activate({ ...options, pane: "%2", run, probe })!
   t.after(actions.dispose)
   await setImmediate()
   visible(actions, true)
+  assert.equal(options.directorySignal[0](), "/private-path")
   assert.deepEqual(probe.mock.calls[0].arguments, [123])
   assert.deepEqual(run.mock.calls[0].arguments, ["tmux", ["display-message", "-p", "-t", "%2", "#{session_id}"]])
   assert.deepEqual(run.mock.calls[1].arguments, ["git", ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=normal"], "/private-path"])
@@ -68,6 +72,7 @@ test("polls a local live worktree every two seconds and hides on failure", async
   t.mock.timers.tick(1)
   await setImmediate()
   visible(actions, false)
+  assert.equal(options.directorySignal[0](), undefined)
 })
 
 test("overlapping polls skip pending checks, location changes and disposal discard results", async t => {
@@ -106,6 +111,7 @@ test("overlapping polls skip pending checks, location changes and disposal disca
 
 test("debug diagnostics are opt-in, deduplicated and payload-free", () => {
   const script = `
+    import { createSignal } from "solid-js"
     import { activate } from "./availability.ts"
     const options = (${fixture.toString()})()
     const actions = activate({ ...options, run: file => options.run(file) })
