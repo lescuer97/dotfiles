@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -30,7 +30,22 @@ function steer(runner: Runner, stage: { stage: string }) {
   return call(runner, "task_steer", { ...stage, message: "again" })
 }
 
+function verifyDiagnostics() {
+  const child = spawnSync(process.execPath, [import.meta.filename], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      NODE_TEST_CONTEXT: undefined,
+      NODE_DEBUG: "planning-orchestrator",
+      PLANNING_ENGINE_CHILD: "1",
+    },
+  })
+  assert.equal(child.status, 0, child.stdout)
+  checkEvents(child.stderr)
+}
+
 test("owner dispatch, reload, review and integration", async (t) => {
+  if (!process.env.PLANNING_ENGINE_CHILD) return verifyDiagnostics()
   const dir = await realpath(await mkdtemp(join(tmpdir(), "planning-engine-")))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const home = process.env.HOME
@@ -251,7 +266,7 @@ test("owner dispatch, reload, review and integration", async (t) => {
   ])
   const stage = { stage: "WP1" }
   const prepare = { prepare_handoff: true }
-  const handoff = "# Verify\n\n- Read the code  \n- Report findings\n"
+  const handoff = "# Verify HANDOFF_SENTINEL\n\n- Read the code  \n- Report findings\n"
   const start = { ...stage, task: "T1", handoff }
   const before = await call(runner, "plan_read")
   assert.deepEqual(before.next, [{ ...stage, task: "T1", agent: "worker" }])
@@ -335,6 +350,7 @@ test("owner dispatch, reload, review and integration", async (t) => {
   const started = await call(runner, "task_start", { ...start, stage: before.plan.stages[0].id })
   const worktree = join(data, "opencode", ".worktrees", `root-stage-${started.plan.stages[0].id}`)
   assert.equal(started.plan.stages[0].worktree_path, worktree)
+  assert.ok(!Object.hasOwn(started, "stageStatus"))
   assert.deepEqual(locations, [worktree, worktree])
   assert.deepEqual(
     new Set(permissions.get("task_start")),
@@ -372,6 +388,10 @@ test("owner dispatch, reload, review and integration", async (t) => {
     revision: resumed.plan.revision,
   })
   assert.deepEqual(blocked.scheduling.next, [])
+  await assert.rejects(
+    call(runner, "task_start", { stage: "WP2", task: "T3", handoff }),
+    /No ready/,
+  )
   const worker = sessions.get(started.plan.stages[0].tasks[0].session_id)
   const parent = sessions.get(started.plan.stages[0].session_id)
   assert.ok(worker && parent)
@@ -445,10 +465,13 @@ test("owner dispatch, reload, review and integration", async (t) => {
   const second = { ...start, task: "T2" }
   await assert.rejects(call(runner, "task_start", second), /prepare_handoff/)
   await call(runner, "plan_read", prepare)
-  await call(runner, "plan_control", { action: "pause" })
+  const paused = await call(runner, "plan_control", { action: "pause" })
+  assert.deepEqual(paused.scheduling.next, [])
+  await assert.rejects(call(runner, "task_start", second), /No ready|resume/)
   await assert.rejects(call(runner, "plan_read", prepare), /resume/)
   await assert.rejects(call(runner, "stage_merge", { ...stage, verified_head }), /resume/)
-  await call(runner, "plan_control", { action: "resume" })
+  const restarted = await call(runner, "plan_control", { action: "resume" })
+  assert.deepEqual(restarted.scheduling.newly_eligible, unlocked.scheduling.newly_eligible)
   await assert.rejects(call(runner, "task_start", second), /prepare_handoff/)
   await call(runner, "plan_read", prepare)
   const next = await call(runner, "task_start", second)
@@ -590,3 +613,57 @@ test("owner dispatch, reload, review and integration", async (t) => {
   assert.deepEqual(await call(runner, "plan_read"), { plan: null })
   await unload?.()
 })
+
+function checkEvents(stderr: string) {
+  assert.doesNotMatch(
+    stderr,
+    /HANDOFF_SENTINEL|untrusted prior result|planning-engine-|WP[12]|Missing subagent|Permission denied/,
+  )
+  const events = stderr
+    .trimEnd()
+    .split("\n")
+    .map((line) => {
+      const record = JSON.parse(line)
+      assert.equal(record.level, "debug")
+      assert.equal(new Date(record.time).toISOString(), record.time)
+      return record
+    })
+  const outcomes = []
+  let pending
+  for (const [i, record] of events.entries()) {
+    if (record.event === "operation.attempt") {
+      assert.equal(pending, undefined)
+      pending = record.operation
+    } else if (record.event.startsWith("operation.")) {
+      assert.equal(record.operation, pending)
+      pending = undefined
+      outcomes.push(record)
+      if (record.event === "operation.failed") continue
+      assert.equal(events[i - 1].event, "plan.update.published")
+      assert.equal(events[i - 1].revision, record.revision)
+      assert.equal(events[i + 1].event, "schedule")
+      assert.equal(events[i + 1].revision, record.revision)
+    }
+  }
+  assert.equal(pending, undefined)
+  const applied = outcomes.filter((e) => e.event === "operation.applied")
+  const pause = applied.findIndex((e) => e.operation === "plan_control" && e.action === "pause")
+  assert.ok(pause >= 0)
+  assert.equal(applied[pause].status, "PAUSED")
+  assert.equal(applied[pause + 1].operation, "plan_control")
+  assert.equal(applied[pause + 1].action, "resume")
+  assert.equal(applied[pause + 1].status, "ACTIVE")
+  const intervention = applied.findIndex((e) => e.operation === "stage_intervention")
+  assert.ok(intervention >= 0)
+  assert.equal(applied[intervention].stageStatus, "NEEDS_INTERVENTION")
+  assert.equal(applied[intervention + 1].operation, "stage_resume")
+  assert.equal(applied[intervention + 1].stageStatus, "DONE")
+  assert.equal(events.filter((e) => e.event === "worker.notified").length, 1)
+  const starts = outcomes.filter((e) => e.operation === "task_start")
+  assert.equal(starts.filter((e) => e.event === "operation.applied").length, 5)
+  assert.equal(starts.filter((e) => e.event === "operation.blocked").length, 3)
+  assert.ok(starts.some((e) => e.event === "operation.failed"))
+  assert.ok(outcomes.some((e) => e.operation === "task_finish" && e.stageStatus === "DONE"))
+  assert.ok(outcomes.some((e) => e.operation === "stage_merge" && e.status === "COMPLETED"))
+  assert.ok(events.some((e) => e.event === "schedule" && e.unlocked === 1))
+}

@@ -13,17 +13,9 @@ import {
 } from "node:fs/promises"
 import { dirname, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
-import { debuglog, isDeepStrictEqual, promisify } from "node:util"
+import { isDeepStrictEqual, promisify } from "node:util"
 import { z } from "zod"
-
-const debug = debuglog("planning-orchestrator")
-
-function log(event: string, fields: Record<string, string | number>) {
-  if (!debug.enabled) return
-  console.error(
-    JSON.stringify({ time: new Date().toISOString(), level: "debug", event, ...fields }),
-  )
-}
+import { debug, log } from "./log.ts"
 
 const id = z.uuidv4()
 const text = z.string()

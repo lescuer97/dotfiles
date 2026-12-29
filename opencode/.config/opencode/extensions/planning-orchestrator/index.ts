@@ -10,6 +10,7 @@ import {
   taskCommits,
   taskHead,
 } from "./git.ts"
+import { log } from "./log.ts"
 import {
   currentPlan,
   DraftSchema,
@@ -49,7 +50,7 @@ function actions(plan?: Plan) {
 function schedule(before: Plan | undefined, plan: Plan, running: boolean) {
   const previous = actions(before)
   const { tasks, ready_for_review } = actions(running ? plan : undefined)
-  return {
+  const result = {
     next: tasks.map(({ stage, task, agent }) => ({ stage, task, agent })),
     newly_eligible: tasks.filter(
       (t) => !previous.tasks.some((p) => p.stage === t.stage && p.task === t.task),
@@ -58,6 +59,14 @@ function schedule(before: Plan | undefined, plan: Plan, running: boolean) {
     newly_ready_for_review: ready_for_review.filter((s) => !previous.ready_for_review.includes(s)),
     completed: plan.status === "COMPLETED",
   }
+  log("schedule", {
+    revision: plan.revision,
+    status: plan.status,
+    eligible: tasks.length,
+    unlocked: result.newly_eligible.length,
+    review: ready_for_review.length,
+  })
+  return result
 }
 
 function requireState(value: unknown, message: string): asserts value {
@@ -424,8 +433,11 @@ class Orchestrator {
             info.outcome === "succeeded" ? review : retryAdvice(task)
           }`,
         })
+        log("worker.notified", {
+          outcome: info.outcome === "succeeded" ? "succeeded" : "unsuccessful",
+        })
       } catch {
-        /* Missing or moved sessions must not wake the owner. */
+        log("worker.notification.failed", {})
       }
     }
   }
@@ -487,6 +499,40 @@ function ownedPlan(entry: PlanEntry | null, sessionID: string) {
   return plan
 }
 
+function trace(
+  operation: string,
+  execute: (raw: unknown, call: Call, trace: { phase: string }) => Promise<{ content: string }>,
+) {
+  return async (raw: unknown, call: Call) => {
+    const progress = { phase: "preflight" }
+    if (operation === "plan_read") return execute(raw, call, progress)
+    log("operation.attempt", { operation })
+    try {
+      return await execute(raw, call, progress)
+    } catch (error) {
+      const { phase } = progress
+      log(phase === "notify" ? "notification.failed" : "operation.failed", { operation, phase })
+      throw error
+    }
+  }
+}
+
+function logTransition(
+  operation: string,
+  plan: Plan,
+  stageStatus: Stage["status"] | undefined,
+  action: unknown,
+) {
+  const blocked = operation !== "stage_intervention" && stageStatus?.startsWith("NEEDS_")
+  log(blocked ? "operation.blocked" : "operation.applied", {
+    operation,
+    revision: plan.revision,
+    status: plan.status,
+    ...(stageStatus && { stageStatus }),
+    ...(operation === "plan_control" && { action: String(action) }),
+  })
+}
+
 function add<S extends z.ZodObject>(
   { state, editor, rpc }: ToolContext,
   definition: ToolDefinition<S>,
@@ -497,7 +543,7 @@ function add<S extends z.ZodObject>(
     name,
     input,
     description: `${description} Main session only. Never bypass user approval.`,
-    async execute(raw, call) {
+    execute: trace(name, async (raw, call, progress) => {
       const args = input.parse(raw)
       const { sessionID, agent, signal } = call
       requireState(!nonMain.includes(agent), "Main agent only")
@@ -526,13 +572,18 @@ function add<S extends z.ZodObject>(
       }
       const request = { selected, key, sessionID, root, branch, signal, state }
       const runTask = (op: Operation) => run(op, args)
-      const result = await store.update((entry) => applyOperation(entry, request, runTask))
+      progress.phase = "update"
+      const { stageStatus, ...result } = await store.update((entry) =>
+        applyOperation(entry, request, runTask),
+      )
+      progress.phase = "notify"
+      logTransition(name, result.plan, stageStatus, args.action)
       trackWorkers(state, result.plan, name, root)
       const before = name === "plan_control" ? undefined : existing
       const scheduling = schedule(before, result.plan, state.running?.id === result.plan.id)
       await rpc.events.emit("updated", { sessionID })
       return { content: JSON.stringify({ scheduling, ...result }) }
-    },
+    }),
   })
 }
 
@@ -560,7 +611,7 @@ async function applyOperation(
     updated.revision++
     updated.modified_at = Math.floor(Date.now() / 1000)
   }
-  return { plan: updated, result: { plan: updated, detail, review } }
+  return { plan: updated, result: { plan: updated, detail, review, stageStatus: stage?.status } }
 }
 
 function registerPlanTools(tools: ToolContext) {
