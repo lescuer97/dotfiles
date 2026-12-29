@@ -5,7 +5,14 @@
     "servers": {
       "context7": {
         "type": "remote",
-        "url": "https://mcp.context7.com/mcp"
+        "url": "https://mcp.context7.com/mcp",
+        "headers": {
+          "CONTEXT7_API_KEY": "{file:~/.secrets/opencode-context7-key}"
+        }
+      },
+      "imagekit": {
+        "type": "remote",
+        "url": "https://imagekit.io/mcp/dam"
       },
       "notion": {
         "type": "remote",
@@ -91,7 +98,6 @@
         "anthropic/claude-opus-4.1": {
           "name": "anthropic/claude-opus-4.1"
         },
-
         "gemini-3-flash-preview": {
           "name": "gemini-3-flash-preview"
         },
@@ -101,19 +107,15 @@
         "google/gemini-3.1-pro-preview": {
           "name": "google/gemini-3.1-pro-preview"
         },
-
         "minimax/minimax-m2.5": {
           "name": "minimax/minimax-m2.5"
         },
-
         "z-ai/glm-5": {
           "name": "z-ai/glm-5"
         },
-
         "moonshotai/kimi-k2.6": {
           "name": "moonshotai/kimi-k2.6"
         },
-
         "gpt-5.1": {
           "name": "gpt-5.1"
         },
@@ -181,6 +183,7 @@
     }
   },
   "plugins": [
-    "@upstash/context7-opencode"
+    "@upstash/context7-opencode",
+    "./extensions/planning-orchestrator/"
   ]
 }
