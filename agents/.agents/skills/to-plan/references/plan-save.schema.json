@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "draft": {
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "pattern": "\\S" },
+        "description": { "type": "string", "pattern": "\\S" },
+        "stages": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string", "pattern": "^WP[1-9]\\d*$" },
+              "description": { "type": "string", "pattern": "\\S" },
+              "scope": { "type": "string", "pattern": "\\S" },
+              "contracts": { "type": "string", "pattern": "\\S" },
+              "review": { "type": "string", "pattern": "\\S" },
+              "blocked_by": {
+                "type": "array",
+                "items": { "type": "string", "pattern": "^WP[1-9]\\d*$" }
+              },
+              "tasks": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": { "type": "string", "pattern": "^T[1-9]\\d*$" },
+                    "agent": { "type": "string", "enum": ["worker", "security", "explore"] },
+                    "purpose": { "type": "string", "pattern": "\\S" },
+                    "instructions": { "type": "string", "pattern": "\\S" },
+                    "done_when": { "type": "string", "pattern": "\\S" },
+                    "checks": {
+                      "type": "array",
+                      "items": { "type": "string", "pattern": "\\S" }
+                    },
+                    "blocked_by": {
+                      "type": "array",
+                      "items": { "type": "string", "pattern": "^T[1-9]\\d*$" }
+                    }
+                  },
+                  "required": ["name", "purpose", "instructions", "done_when", "checks", "blocked_by"],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": ["name", "description", "scope", "contracts", "review", "blocked_by", "tasks"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["title", "stages"],
+      "additionalProperties": false
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": ["draft"],
+  "additionalProperties": false
+}
