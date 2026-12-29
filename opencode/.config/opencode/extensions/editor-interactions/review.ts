@@ -1,16 +1,11 @@
 import { Buffer } from "node:buffer"
 import { isAbsolute } from "node:path"
-import { debuglog } from "node:util"
+import { report } from "./diagnostics.ts"
 import type { reviewRouting } from "./routing"
 
 export const title = "Review changes"
 const reviewRootOption = "@opencode-review-root"
 const reviewQueueOption = "@opencode-queue"
-
-const debug = debuglog("editor-interactions")
-function report(event: string, level = "debug") {
-  if (debug.enabled) process.stderr.write(JSON.stringify({ time: new Date().toISOString(), level, event }) + "\n")
-}
 
 type Run = (file: string, args: string[], cwd?: string) => Promise<string>
 

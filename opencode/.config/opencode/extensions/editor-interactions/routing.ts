@@ -1,5 +1,6 @@
 import { isAbsolute } from "node:path"
 import { isDeepStrictEqual } from "node:util"
+import { report } from "./diagnostics.ts"
 
 type Route = { chat: string; directory: string }
 type Session = {
@@ -126,9 +127,14 @@ export function reviewRouting(client: Client, current: () => Route | undefined) 
         if (!target || !isDeepStrictEqual(target, captured.target) ||
           captured !== link || signal.aborted || !unchanged(captured.route)) return "unlinked"
         const delivery = target.taskID ? "steer" : "queue"
+        report(`queue.prompt.${delivery}`)
         const item = await client.session.prompt({ sessionID, text, resume: true, delivery }, { signal })
-        if (item.sessionID !== sessionID || item.type !== "user" || item.delivery !== delivery || !item.id) return "api"
+        if (item.sessionID !== sessionID || item.type !== "user" || item.delivery !== delivery || !item.id) {
+          report("queue.prompt.invalid-response", "error")
+          return "api"
+        }
       } catch {
+        report(signal.aborted ? "queue.cancelled" : "queue.prompt-failed", "error")
         return "api"
       }
     },
