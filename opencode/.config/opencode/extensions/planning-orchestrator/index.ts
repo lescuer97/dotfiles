@@ -458,8 +458,11 @@ function registerRpc(state: Orchestrator) {
         await state.owner(sessionID)
         const { root } = await checkout(location.directory)
         const store = new PlanStore(root)
-        return { plan: sessionPlan(await store.discover(), sessionID)?.plan ?? null }
+        const plan = sessionPlan(await store.discover(), sessionID)?.plan ?? null
+        log("rpc.overview", { outcome: plan ? "found" : "empty" })
+        return { plan }
       } catch {
+        log("rpc.overview", { outcome: "failed" })
         return { plan: null }
       }
     },
