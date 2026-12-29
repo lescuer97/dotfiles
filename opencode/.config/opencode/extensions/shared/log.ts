@@ -1,12 +1,13 @@
-import { debuglog } from "node:util"
-
 type Fields = Record<string, string | number | boolean>
 
 export function createLogger(extension: "planning-orchestrator" | "editor-interactions") {
-  const selector = debuglog(extension)
+  const enabled = (process.env.NODE_DEBUG ?? "")
+    .toLowerCase()
+    .split(",")
+    .some((name) => name.trim() === extension || name.trim() === "*")
 
   function write(level: "debug" | "error", event: string, fields?: Fields) {
-    if (!selector.enabled) return
+    if (!enabled) return
     const time = new Date().toISOString()
     let line
     try {
@@ -14,13 +15,11 @@ export function createLogger(extension: "planning-orchestrator" | "editor-intera
     } catch {
       line = `{"time":"${time}","extension":"${extension}","level":"${level}","event":"log.serialization.failed"}`
     }
-    console.error(line)
+    process.stderr.write(line + "\n")
   }
 
   return {
-    get enabled() {
-      return selector.enabled
-    },
+    enabled,
     debug: (event: string, fields?: Fields) => write("debug", event, fields),
     error: (event: string, fields?: Fields) => write("error", event, fields),
   }

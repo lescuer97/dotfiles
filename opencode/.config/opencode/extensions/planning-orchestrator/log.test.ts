@@ -5,9 +5,11 @@ import { test } from "node:test"
 test("selectors isolate diagnostics and serialization failures do not leak or interrupt logging", () => {
   const script = `
     import { createLogger } from "../shared/log.ts"
+    console.error = () => { throw Error("console intercepted") }
+    if (process.argv[1]) process.env.NODE_DEBUG = process.argv[1]
     for (const extension of ["planning-orchestrator", "editor-interactions"]) {
       const logger = createLogger(extension)
-      if (logger.enabled !== (process.env.NODE_DEBUG === extension)) throw Error("selector")
+      if (logger.enabled !== process.argv.slice(2).includes(extension)) throw Error("selector")
       const fields = { secret: "sentinel" }
       let accessed = false
       if (!logger.enabled) {
@@ -22,15 +24,24 @@ test("selectors isolate diagnostics and serialization failures do not leak or in
       logger.debug("ready", { count: 1 })
     }
   `
-  for (const extension of ["", "planning-orchestrator", "editor-interactions"]) {
-    const child = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+  const planner = "planning-orchestrator"
+  const editor = "editor-interactions"
+  for (const [selector, ...expected] of [
+    [""],
+    ["other,editor-interactions-extra,planning-orchestrator*"],
+    [" Planning-Orchestrator ", planner],
+    ["other, EDITOR-INTERACTIONS ", editor],
+    [" * ", planner, editor],
+  ]) {
+    const args = ["--input-type=module", "-e", script, selector, ...expected]
+    const child = spawnSync(process.execPath, args, {
       cwd: import.meta.dirname,
       encoding: "utf8",
-      env: { ...process.env, NODE_DEBUG: extension },
+      env: {},
     })
     assert.equal(child.status, 0, child.stderr)
     assert.equal(child.stdout, "")
-    if (!extension) {
+    if (!expected.length) {
       assert.equal(child.stderr, "")
       continue
     }
@@ -43,9 +54,12 @@ test("selectors isolate diagnostics and serialization failures do not leak or in
         assert.equal(new Date(time).toISOString(), time)
         return record
       })
-    assert.deepEqual(records, [
-      { extension, level: "error", event: "log.serialization.failed" },
-      { extension, level: "debug", event: "ready", count: 1 },
-    ])
+    assert.deepEqual(
+      records,
+      expected.flatMap((extension) => [
+        { extension, level: "error", event: "log.serialization.failed" },
+        { extension, level: "debug", event: "ready", count: 1 },
+      ]),
+    )
   }
 })
