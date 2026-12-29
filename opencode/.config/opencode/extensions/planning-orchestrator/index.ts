@@ -11,14 +11,16 @@ import {
   taskHead,
 } from "./git.ts"
 import {
+  currentPlan,
   DraftSchema,
   newPlan,
   nextTask,
   type Plan,
-  type PlanFile,
+  type PlanEntry,
   PlanStore,
   readyStages,
   revisePlan,
+  sessionPlan,
   type Stage,
   type Task,
 } from "./plan.ts"
@@ -60,10 +62,6 @@ function schedule(before: Plan | undefined, plan: Plan, running: boolean) {
 
 function requireState(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message)
-}
-
-function current(file: PlanFile) {
-  return file.plans.find((p) => p.id === file.active_plan_id)
 }
 
 const prepare =
@@ -231,6 +229,7 @@ class Orchestrator {
   active(plan: Plan | undefined, root: string, sessionID: string) {
     requireState(
       plan?.status === "ACTIVE" &&
+        plan.session_id === sessionID &&
         this.running?.id === plan.id &&
         this.running.owner === sessionID &&
         this.running.root === root,
@@ -278,7 +277,7 @@ class Orchestrator {
     call: Call,
   ) {
     await this.owner(call.sessionID, true)
-    const latest = current(await new PlanStore(running.root).read())
+    const latest = currentPlan(await new PlanStore(running.root).discover())?.plan
     call.signal.throwIfAborted()
     requireState(
       this.running === running &&
@@ -364,7 +363,8 @@ class Orchestrator {
   ) {
     await this.owner(run.owner)
     const store = new PlanStore(run.root)
-    const plan = current(await store.read())
+    const entry = currentPlan(await store.discover())
+    const plan = entry?.plan
     if (plan?.id !== run.id || plan.session_id !== run.owner || plan.status !== "ACTIVE") return
     const s = plan.stages.find((s) =>
       s.tasks.some((t) => t.session_id === id && t.status === "ACTIVE"),
@@ -373,7 +373,7 @@ class Orchestrator {
     const task = s.tasks.find((t) => t.session_id === id)
     if (!task) return
     const info = await this.member(plan, s, task)
-    return { store, plan, s, task, info }
+    return { store, entry, s, task, info }
   }
 
   private freshIdle(id: string, info: Awaited<ReturnType<Orchestrator["member"]>>, type: string) {
@@ -410,14 +410,11 @@ class Orchestrator {
       try {
         const worker = await this.activeWorker(run, id, event.location)
         if (!worker) continue
-        const { store, plan, s, task, info } = worker
+        const { store, entry, s, task, info } = worker
+        await this.owner(run.owner)
+        const latest = currentPlan(await store.discover())
         const idle = this.freshIdle(id, info, event.type)
-        if (
-          !idle ||
-          this.running !== run ||
-          signal.aborted ||
-          current(await store.read())?.revision !== plan.revision
-        )
+        if (!idle || this.running !== run || signal.aborted || !isDeepStrictEqual(latest, entry))
           continue
         this.tracked.set(id, idle)
         await session.synthetic({
@@ -448,8 +445,8 @@ function registerRpc(state: Orchestrator) {
       try {
         await state.owner(sessionID)
         const { root } = await checkout(location.directory)
-        const file = await new PlanStore(root).read()
-        return { plan: file.plans.findLast((p) => p.session_id === sessionID) ?? null }
+        const store = new PlanStore(root)
+        return { plan: sessionPlan(await store.discover(), sessionID)?.plan ?? null }
       } catch {
         return { plan: null }
       }
@@ -484,6 +481,12 @@ type ToolDefinition<S extends z.ZodObject> = {
   run: (op: Operation, args: z.output<S>) => Promise<unknown>
 }
 
+function ownedPlan(entry: PlanEntry | null, sessionID: string) {
+  const plan = entry?.plan
+  requireState(!plan || plan.session_id === sessionID, "Plan belongs to another session")
+  return plan
+}
+
 function add<S extends z.ZodObject>(
   { state, editor, rpc }: ToolContext,
   definition: ToolDefinition<S>,
@@ -505,11 +508,8 @@ function add<S extends z.ZodObject>(
       await state.owner(sessionID, build)
       const { root, branch } = await checkout(ctx.location.directory)
       const store = new PlanStore(root)
-      const existing = current(await store.read())
-      requireState(
-        !existing || existing.session_id === sessionID,
-        "Plan belongs to another session",
-      )
+      const selected = currentPlan(await store.discover())
+      const existing = ownedPlan(selected, sessionID)
       if (name === "plan_read") {
         return { content: JSON.stringify(await state.read(existing, root, call, args)) }
       }
@@ -524,9 +524,9 @@ function add<S extends z.ZodObject>(
         requireState(task.name === args.task, `Expected ${task.name}. ${prepare}`)
         await state.authorize(call, "subagent", [task.agent])
       }
-      const request = { existing, key, sessionID, root, branch, signal, state }
+      const request = { selected, key, sessionID, root, branch, signal, state }
       const runTask = (op: Operation) => run(op, args)
-      const result = await store.update((file) => applyOperation(file, request, runTask))
+      const result = await store.update((entry) => applyOperation(entry, request, runTask))
       trackWorkers(state, result.plan, name, root)
       const before = name === "plan_control" ? undefined : existing
       const scheduling = schedule(before, result.plan, state.running?.id === result.plan.id)
@@ -537,31 +537,30 @@ function add<S extends z.ZodObject>(
 }
 
 async function applyOperation(
-  file: PlanFile,
+  entry: PlanEntry | null,
   request: Pick<Operation, "sessionID" | "root" | "branch" | "signal"> & {
-    existing?: Plan
+    selected: PlanEntry | null
     key: unknown
     state: Orchestrator
   },
   run: (op: Operation) => Promise<unknown>,
 ) {
-  const { existing, key, state, ...context } = request
-  const plan = current(file)
-  requireState(isDeepStrictEqual(plan, existing), "Plan changed; read again")
+  const { selected, key, state, ...context } = request
+  requireState(isDeepStrictEqual(entry, selected), "Plan changed; read again")
+  const plan = ownedPlan(entry, context.sessionID)
   const stage = resolveStage(plan, key)
+  requireState(key === undefined || stage, "Unknown stage")
   const owner = await state.owner(context.sessionID, true)
   context.signal.throwIfAborted()
   const op: Operation = { ...context, plan, stage, owner }
   const detail = await run(op)
   const updated = op.plan
   requireState(updated, "Missing plan")
-  if (!plan) file.plans.push(updated)
-  else {
+  if (plan) {
     updated.revision++
     updated.modified_at = Math.floor(Date.now() / 1000)
   }
-  file.active_plan_id = ["COMPLETED", "CANCELLED"].includes(updated.status) ? null : updated.id
-  return { plan: updated, detail, review }
+  return { plan: updated, result: { plan: updated, detail, review } }
 }
 
 function registerPlanTools(tools: ToolContext) {

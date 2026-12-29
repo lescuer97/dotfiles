@@ -182,26 +182,6 @@ function validDependencies(
 const graphError = "Duplicate name, ID or blocker, invalid dependency or cycle"
 export const DraftSchema = draft.refine(validGraph, graphError)
 export const PlanSchema = plan.refine(validGraph, graphError)
-export const FileSchema = z
-  .strictObject({
-    schema_version: z.literal(1),
-    active_plan_id: id.nullable(),
-    plans: z.array(PlanSchema),
-  })
-  .refine((file) => {
-    const ids = file.plans.flatMap((p) => [
-      p.id,
-      ...p.stages.flatMap((s) => [s.id, ...s.tasks.map((t) => t.id)]),
-    ])
-    return new Set(ids).size === ids.length
-  }, "Duplicate ID")
-  .refine((file) => {
-    const unfinished = file.plans.filter(
-      (p) => p.status !== "COMPLETED" && p.status !== "CANCELLED",
-    )
-    return unfinished.length <= 1 && file.active_plan_id === (unfinished[0]?.id ?? null)
-  }, "Only one unfinished plan is allowed; active_plan_id must identify it or be null when none remain")
-export type PlanFile = z.infer<typeof FileSchema>
 
 function lookup(ids: Map<string, string>, name: string) {
   const id = ids.get(name)
@@ -310,8 +290,6 @@ export function nextTask(plan: Plan, stage: Stage): Task | undefined {
 }
 
 const git = promisify(execFile)
-const filename = ".planning-orchestrator.json"
-const rules = [`/${filename}`, `/${filename}.*.tmp`]
 const directory = ".opencode-plans"
 
 export type PlanEntry = { basename: string; plan: Plan }
@@ -365,11 +343,9 @@ async function readPlan(path: string, basename: string): Promise<Plan> {
 
 export class PlanStore {
   private root: string
-  private path: string
 
   constructor(root: string) {
     this.root = resolve(root)
-    this.path = resolve(root, filename)
   }
 
   private async git(...args: string[]) {
@@ -416,23 +392,7 @@ export class PlanStore {
     }
   }
 
-  async read(): Promise<PlanFile> {
-    if (await this.git("ls-files", "--cached", "--", filename))
-      throw new Error(`${filename} is tracked`)
-    const handle = await open(this.path, constants.O_RDONLY | constants.O_NOFOLLOW).catch(
-      (error) => {
-        if (error.code !== "ENOENT") throw error
-      },
-    )
-    if (!handle) return { schema_version: 1, active_plan_id: null, plans: [] }
-    try {
-      return FileSchema.parse(JSON.parse(await handle.readFile("utf8")))
-    } finally {
-      await handle.close()
-    }
-  }
-
-  private async exclude(path: string, rules: string[], final: string, temp: string) {
+  private async exclude(path: string, final: string, temp: string) {
     await mkdir(dirname(path), { recursive: true })
     const handle = await open(
       path,
@@ -440,12 +400,9 @@ export class PlanStore {
     )
     try {
       const content = await handle.readFile("utf8")
-      const lines = content.split(/\r?\n/)
-      const missing = rules.filter((rule) => !lines.includes(rule))
-      if (missing.length) {
-        await handle.writeFile(
-          `${content && !content.endsWith("\n") ? "\n" : ""}${missing.join("\n")}\n`,
-        )
+      const rule = `/${directory}/`
+      if (!content.split(/\r?\n/).includes(rule)) {
+        await handle.writeFile(`${content && !content.endsWith("\n") ? "\n" : ""}${rule}\n`)
       }
     } finally {
       await handle.close()
@@ -480,9 +437,7 @@ export class PlanStore {
     }
   }
 
-  async updatePlan<T>(
-    fn: (entry: PlanEntry | null) => Promise<{ plan: Plan; result: T }>,
-  ): Promise<T> {
+  async update<T>(fn: (entry: PlanEntry | null) => Promise<{ plan: Plan; result: T }>): Promise<T> {
     return this.locked(async (exclude) => {
       const entries = await this.discover()
       const current = currentPlan(entries)
@@ -498,7 +453,7 @@ export class PlanStore {
       if (!(await lstat(dir)).isDirectory()) throw new Error(`Expected plan directory: ${dir}`)
       const final = resolve(dir, basename)
       const temp = resolve(dir, `${randomUUID()}.tmp`)
-      await this.exclude(exclude, [`/${directory}/`], final, temp)
+      await this.exclude(exclude, final, temp)
       const handle = await open(temp, "wx", 0o600)
       try {
         try {
@@ -520,31 +475,6 @@ export class PlanStore {
         })
       }
       return update.result
-    })
-  }
-
-  async update<T>(fn: (file: PlanFile) => T | Promise<T>): Promise<T> {
-    return this.locked(async (exclude) => {
-      const file = await this.read()
-      const result = await fn(file)
-      const validated = FileSchema.parse(file)
-      const tempName = `${filename}.${randomUUID()}.tmp`
-      await this.exclude(exclude, rules, filename, tempName)
-      const data = `${JSON.stringify(validated, null, 2)}\n`
-      const temp = resolve(this.root, tempName)
-      const handle = await open(temp, "wx", 0o600)
-      try {
-        try {
-          await handle.writeFile(data)
-        } finally {
-          await handle.close()
-        }
-        await rename(temp, this.path)
-      } catch (error) {
-        await unlink(temp)
-        throw error
-      }
-      return result
     })
   }
 }

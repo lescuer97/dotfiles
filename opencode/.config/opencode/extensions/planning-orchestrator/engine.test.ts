@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
+import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
@@ -72,6 +72,8 @@ test("owner dispatch, reload, review and integration", async (t) => {
   const notices: string[] = []
   const event = Promise.withResolvers<string>()
   const delivered = Promise.withResolvers<void>()
+  const late = Promise.withResolvers<string>()
+  const lateDelivered = Promise.withResolvers<void>()
   const runner: Runner = { tools: new Map(), sessionID: main.id }
   const permissions = new Map<string, string[]>()
   type Overview = (input: { sessionID: string }) => Promise<{ plan: unknown }>
@@ -161,6 +163,8 @@ test("owner dispatch, reload, review and integration", async (t) => {
         if (signal.aborted) return
         yield { type: "session.execution.succeeded", data: { sessionID } }
         delivered.resolve()
+        yield { type: "session.execution.succeeded", data: { sessionID: await late.promise } }
+        lateDelivered.resolve()
       },
     },
     rpc: {
@@ -214,6 +218,17 @@ test("owner dispatch, reload, review and integration", async (t) => {
   assert.equal((await call(runner, "plan_save", { draft })).plan.revision, 1)
   await assert.rejects(call(runner, "plan_save", { draft }), /revision/)
   const initial = await call(runner, "plan_control", { action: "start" })
+  assert.equal(initial.plan.revision, 2)
+  await assert.rejects(call(runner, "plan_save", { draft, revision: 1 }), /revision/)
+  sessions.set("foreign", { ...main, id: "foreign" })
+  const foreign = { ...runner, sessionID: "foreign" }
+  await assert.rejects(call(foreign, "plan_read"), /another session/)
+  await assert.rejects(
+    call(foreign, "plan_save", { draft, revision: initial.plan.revision }, "build"),
+    /Plan belongs to another session/,
+  )
+  assert.deepEqual((await call(runner, "plan_read")).plan, initial.plan)
+  sessions.delete("foreign")
   assert.equal(Object.keys(initial)[0], "scheduling")
   assert.deepEqual(initial.scheduling.newly_eligible, [
     { stage: "WP1", task: "T1", agent: "worker", purpose: "verify" },
@@ -280,13 +295,22 @@ test("owner dispatch, reload, review and integration", async (t) => {
   onDispatch = () => Promise.reject(denial)
   await assert.rejects(call(runner, "task_start", start), (error) => error === denial)
   assert.deepEqual(permissions.get("subagent"), ["worker"])
+  const store = new PlanStore(directory)
   const reassign = (agent: "security" | "worker") =>
-    new PlanStore(directory).update((file) => {
-      file.plans[0].stages[0].tasks[0].agent = agent
+    store.update(async (entry) => {
+      assert.ok(entry)
+      entry.plan.stages[0].tasks[0].agent = agent
+      return { plan: entry.plan, result: undefined }
     })
   onDispatch = () => reassign("security")
   await assert.rejects(call(runner, "task_start", start), /Plan changed/)
   await reassign("worker")
+  const plans = join(directory, ".opencode-plans")
+  const original = join(plans, (await store.discover())[0].basename)
+  const moved = join(plans, `renamed-${saved.plan.created_at}.json`)
+  onDispatch = () => rename(original, moved)
+  await assert.rejects(call(runner, "task_start", start), /Plan changed/)
+  await rename(moved, original)
   onDispatch = undefined
   assert.equal(locations.length, 0)
   assert.equal(sessions.size, 1)
@@ -478,7 +502,8 @@ test("owner dispatch, reload, review and integration", async (t) => {
   assert.equal(result.scheduling.completed, true)
   const completed = result.plan
   assert.equal(completed.status, "COMPLETED")
-  assert.equal((await call(runner, "plan_read")).plan, null)
+  assert.deepEqual(await call(runner, "plan_read"), { plan: null })
+  const history = await readFile(original)
   assert.deepEqual((await overview({ sessionID: main.id })).plan, completed)
   assert.equal(notices.length, 1)
   assert.doesNotMatch(JSON.stringify([prompts, notices, completed]), /diff body|commit body/)
@@ -490,11 +515,16 @@ test("owner dispatch, reload, review and integration", async (t) => {
       { ...independent.tasks[0], blocked_by: ["T1"] },
     ],
   }
-  await call(runner, "plan_save", { draft: { ...draft, stages: [mixed] } })
+  await call(runner, "plan_save", { draft: { ...draft, title: "Mixed", stages: [mixed] } })
   await call(runner, "plan_control", { action: "start" })
   await call(runner, "plan_read", prepare)
   const search = (await call(runner, "task_start", { ...audit, task: "T1" })).plan.stages[0]
   const explorer = sessions.get(search.tasks[0].session_id)
+  finalWorker.time = { idle: 10 }
+  late.resolve(last.plan.stages[1].tasks[0].session_id)
+  await lateDelivered.promise
+  assert.equal(notices.length, 1)
+  assert.deepEqual(await readFile(original), history)
   assert.ok(explorer)
   assert.deepEqual(permissions.get("subagent"), ["explore"])
   assert.equal(explorer.agent, "explore")
