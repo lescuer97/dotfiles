@@ -19,7 +19,13 @@ This directory's `opencode.json` loads `./` for development. To opt in from a si
 
 Start from a clean, tracked Git target. Use an already ignored project config or locally exclude `/opencode.json` in Git's `info/exclude` before creating it. Don't leave an untracked config in the checkout.
 
-The project root's `.planning-orchestrator.json` holds one active plan and may contain sensitive task context. The plugin excludes it via Git's local `info/exclude`, not secure storage. Keep secrets out and never edit it by hand. There is no parallel Markdown plan. Switch to Build if Plan mode blocks saving.
+## Plan storage
+
+Each Git checkout stores one standalone plan per file at its root under `.opencode-plans/<short-name>-<unix-seconds>.json`. For example, “Fix blank names” becomes `.opencode-plans/fix-blank-names-1700000000.json`. The short name uses lowercase ASCII letters and digits with hyphen separators, capped at 48 characters, with `plan` as the fallback. The timestamp is the creation time. Title edits keep the original filename. If a name collides, retry the next second.
+
+Only one plan per checkout can be unfinished. Plain `plan_read {}` returns `{ plan: null }` when none is unfinished. The session overview shows that session's unfinished plan, otherwise its newest completed or cancelled plan by `created_at` (greatest basename in byte order breaks ties). It shows nothing for an unavailable session or one without plans.
+
+The plugin leaves old `.planning-orchestrator.json` files alone, with no migration or fallback. Git's local `info/exclude` is not secret storage. Keep secrets out and never edit plans by hand: malformed plans block mutations. There is no parallel Markdown plan. Switch to Build if Plan mode blocks saving.
 
 Example requests, before and after reviewing the draft:
 

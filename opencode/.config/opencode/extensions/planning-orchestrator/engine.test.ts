@@ -78,6 +78,7 @@ test("owner dispatch, reload, review and integration", async (t) => {
   const permissions = new Map<string, string[]>()
   type Overview = (input: { sessionID: string }) => Promise<{ plan: unknown }>
   let overview!: Overview
+  const updates: unknown[] = []
   const skills = [{ id: "other", name: "handoff-prompt", content: "unrelated" }]
   const denial = Object.assign(new Error("Permission denied"), { feedback: "Inspect only" })
   let denied = true
@@ -170,7 +171,13 @@ test("owner dispatch, reload, review and integration", async (t) => {
     rpc: {
       register(_: unknown, handlers: { overview: Overview }) {
         overview = handlers.overview
-        return { events: { emit() {} } }
+        return {
+          events: {
+            emit(name: string, data: unknown) {
+              updates.push({ name, data })
+            },
+          },
+        }
       },
     },
     tool: {
@@ -215,7 +222,16 @@ test("owner dispatch, reload, review and integration", async (t) => {
   sessions.set(main.id, { ...main, metadata: { planningStage: "other" } })
   await assert.rejects(call(runner, "plan_save", { draft }), /local main/)
   sessions.set(main.id, main)
-  assert.equal((await call(runner, "plan_save", { draft })).plan.revision, 1)
+  async function saveAt(seconds: number, input: unknown) {
+    const now = Date.now
+    try {
+      Date.now = () => seconds * 1000
+      return await call(runner, "plan_save", { draft: input })
+    } finally {
+      Date.now = now
+    }
+  }
+  assert.equal((await saveAt(1700000000, draft)).plan.revision, 1)
   await assert.rejects(call(runner, "plan_save", { draft }), /revision/)
   const initial = await call(runner, "plan_control", { action: "start" })
   assert.equal(initial.plan.revision, 2)
@@ -515,7 +531,13 @@ test("owner dispatch, reload, review and integration", async (t) => {
       { ...independent.tasks[0], blocked_by: ["T1"] },
     ],
   }
-  await call(runner, "plan_save", { draft: { ...draft, title: "Mixed", stages: [mixed] } })
+  const { plan: nextPlan } = await saveAt(1700000001, { ...draft, title: "Mixed", stages: [mixed] })
+  assert.notEqual(nextPlan.id, completed.id)
+  assert.ok(nextPlan.created_at > completed.created_at)
+  assert.equal(nextPlan.status, "DRAFT")
+  assert.deepEqual(await overview({ sessionID: main.id }), { plan: nextPlan })
+  sessions.set("foreign", { ...main, id: "foreign" })
+  assert.deepEqual(await overview({ sessionID: foreign.sessionID }), { plan: null })
   await call(runner, "plan_control", { action: "start" })
   await call(runner, "plan_read", prepare)
   const search = (await call(runner, "task_start", { ...audit, task: "T1" })).plan.stages[0]
@@ -555,5 +577,16 @@ test("owner dispatch, reload, review and integration", async (t) => {
     }),
     /Read-only task/,
   )
+  updates.length = 0
+  const cancelled = await call(runner, "plan_control", { action: "cancel" })
+  assert.equal(cancelled.plan.id, nextPlan.id)
+  assert.equal(cancelled.plan.status, "CANCELLED")
+  assert.deepEqual(updates, [{ name: "updated", data: { sessionID: main.id } }])
   await dispose?.()
+  const unload = await plugin.setup(ctx)
+  assert.deepEqual(await overview({ sessionID: main.id }), { plan: cancelled.plan })
+  assert.deepEqual(await overview({ sessionID: foreign.sessionID }), { plan: null })
+  assert.deepEqual(await overview({ sessionID: "missing" }), { plan: null })
+  assert.deepEqual(await call(runner, "plan_read"), { plan: null })
+  await unload?.()
 })
