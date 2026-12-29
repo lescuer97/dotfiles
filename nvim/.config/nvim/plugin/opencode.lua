@@ -50,22 +50,22 @@ end
 
 local queue_errors = {
   unlinked = "linked chat has changed; reopen Review changes from that chat.",
-  invalid = "queue rejected the request.",
-  api = "OpenCode did not acknowledge the queue request; check the queue before trying again.",
+  invalid = "OpenCode rejected the request.",
+  api = "OpenCode did not acknowledge the message; check the chat before trying again.",
 }
 
 local function enqueue(path, session_id, text)
   local line = vim.json.encode({ sessionID = session_id, text = text }) .. "\n"
-  if #line > 16 * 1024 then return warn("message is too large to queue.") end
+  if #line > 16 * 1024 then return warn("message is too large to send.") end
 
   local channel, done
-  local no_ack = "no queue acknowledgement; check the queue before trying again."
+  local no_ack = "no acknowledgement; check the chat before trying again."
   local function finish(error)
     if done then return end
     done = true
     if channel then pcall(vim.fn.chanclose, channel) end
     if error then return warn(error) end
-    vim.notify("OpenCodeQueue: message queued.", vim.log.levels.INFO)
+    vim.notify("OpenCodeQueue: message sent.", vim.log.levels.INFO)
   end
 
   local reply = ""
@@ -85,7 +85,7 @@ local function enqueue(path, session_id, text)
     end,
   })
   if not connected or id <= 0 then
-    return warn("queue socket is unavailable; reopen Review changes from the OpenCode chat.")
+    return warn("socket is unavailable; reopen Review changes from the OpenCode chat.")
   end
   channel = id
   local sent, bytes = pcall(vim.fn.chansend, channel, line)
@@ -103,7 +103,7 @@ local function queue(first, last)
     return warn("no linked chat; open Review changes from the OpenCode chat in tmux.")
   end
   if path:sub(1, 1) ~= "/" or unsafe(path) or #path > 103 then
-    return warn("queue socket is unavailable; reopen Review changes from the OpenCode chat.")
+    return warn("socket is unavailable; reopen Review changes from the OpenCode chat.")
   end
 
   local text
@@ -118,7 +118,7 @@ local function queue(first, last)
     local body = message:find("%S") and (text and message .. "\n" .. text or message) or text
     if not body then return end
     if vim.env.TMUX ~= server or vim.env.TMUX_PANE ~= source or tmux(lookup) ~= link then
-      return warn("linked chat changed while composing; nothing was queued.")
+      return warn("linked chat changed while composing; nothing was sent.")
     end
     enqueue(path, session_id, body)
   end)
@@ -127,9 +127,9 @@ end
 vim.api.nvim_create_user_command("OpenCodeQueue", function(cmd)
   if cmd.range == 0 then return queue() end
   queue(cmd.line1, cmd.line2)
-end, { range = true, desc = "Queue a message in the linked OpenCode chat" })
+end, { range = true, desc = "Send a message to the linked OpenCode chat" })
 
-vim.keymap.set("n", "<leader>oq", function() queue() end, { desc = "Queue message in OpenCode" })
+vim.keymap.set("n", "<leader>oq", function() queue() end, { desc = "Send message to OpenCode" })
 vim.keymap.set("x", "<leader>oq", function()
   queue(vim.fn.getpos("v")[2], vim.fn.getpos(".")[2])
-end, { desc = "Queue comment and file reference in OpenCode" })
+end, { desc = "Send comment and file reference to OpenCode" })

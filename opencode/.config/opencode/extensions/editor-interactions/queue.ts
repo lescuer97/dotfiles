@@ -3,6 +3,7 @@ import { mkdtempSync, rmdirSync, unlinkSync } from "node:fs"
 import { createServer, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { isAbsolute, join } from "node:path"
+import { report } from "./diagnostics.ts"
 
 const maxLine = 16 * 1024
 type Rejection = "unlinked" | "api"
@@ -24,8 +25,14 @@ export function startQueue(
   const server = createServer({ allowHalfOpen: true }, (socket) => {
     sockets.add(socket)
     const request = new AbortController()
-    const timer = setTimeout(() => socket.destroy(), 6000)
-    socket.on("error", () => socket.destroy())
+    const timer = setTimeout(() => {
+      report("queue.timeout", "error")
+      socket.destroy()
+    }, 6000)
+    socket.on("error", () => {
+      report("queue.socket-failed", "error")
+      socket.destroy()
+    })
     socket.once("close", () => {
       request.abort()
       clearTimeout(timer)
@@ -33,7 +40,12 @@ export function startQueue(
     })
 
     function reply(error?: Rejection | "invalid") {
-      if (!socket.destroyed) socket.end(JSON.stringify(error ? { ok: false, error } : { ok: true }) + "\n")
+      if (socket.destroyed) return
+      if (error === "invalid") report("queue.invalid", "error")
+      else if (error === "unlinked") report("queue.unlinked")
+      else if (error) report("queue.api-failed", "error")
+      else report("queue.accepted")
+      socket.end(JSON.stringify(error ? { ok: false, error } : { ok: true }) + "\n")
     }
 
     let received = false
@@ -70,6 +82,7 @@ export function startQueue(
         || typeof text !== "string" || !text.trim() || /[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(text)) {
         return reply("invalid")
       }
+      report("queue.submit")
       void submit(sessionID, text, request.signal).then(reply, () => reply("api"))
     })
   })
@@ -78,6 +91,7 @@ export function startQueue(
   function dispose() {
     if (stopped) return
     stopped = true
+    report("queue.disposed")
     for (const socket of sockets) socket.destroy()
     server.close(() => {
       try { unlinkSync(path) } catch { /* The listener normally unlinks its socket. */ }
@@ -86,7 +100,10 @@ export function startQueue(
   }
 
   server.maxConnections = 8
-  server.on("error", dispose)
+  server.on("error", () => {
+    report("queue.listen-failed", "error")
+    dispose()
+  })
   try {
     // Leave room for the terminator in macOS's sockaddr_un.
     if (Buffer.byteLength(path) > 103) {

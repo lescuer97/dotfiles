@@ -2,6 +2,10 @@
   "name": "editor-interactions",
   "private": true,
   "type": "module",
+  "scripts": {
+    "test": "node --test *.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
   "exports": {
     "./tui": "./tui.tsx"
   },

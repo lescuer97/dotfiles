@@ -5,9 +5,10 @@
     "moduleResolution": "Bundler",
     "strict": true,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "types": ["node"],
     "jsx": "preserve",
     "jsxImportSource": "@opentui/solid"
   },
-  "include": ["tui.tsx"]
+  "include": ["*.ts", "*.tsx"]
 }
