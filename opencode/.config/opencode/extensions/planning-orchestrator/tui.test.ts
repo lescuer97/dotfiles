@@ -8,7 +8,7 @@ import { setupView, activate, present, statusForeground } from "./view.ts"
 
 const { overview } = Planning.methods
 
-test("plan header follows status without changing title or stage counts", () => {
+test("plan, stage and task colors follow their own status without changing header text", () => {
   if (process.env.PLANNING_TUI_CHILD) return
   const plan = fourStageOverview.plan
   assert.ok(plan)
@@ -31,6 +31,25 @@ test("plan header follows status without changing title or stage counts", () => 
     assert.equal(header.title, "Release checklist")
     assert.equal(header.progress, `${status} · 2/4 stages`)
     assert.equal(statusForeground(header.status, text), expected)
+  }
+
+  const review = plan.stages[2]
+  const tasks = [...review.tasks, { ...review.tasks[0], status: "DONE" }]
+  for (const [status, expected] of [
+    ["ACTIVE", feedback.info.base],
+    ["NEEDS_INTERVENTION", feedback.warning.base],
+    ["NEEDS_MANUAL_INTERVENTION", feedback.error.base],
+    ["NOT_STARTED", text.muted],
+    ["DONE", feedback.success.base],
+    ["MERGED", feedback.success.base],
+  ] as const) {
+    const paused = present({ ...plan, status: "PAUSED", stages: [{ ...review, status, tasks }] })
+    const [stage] = paused.stages
+    assert.equal(statusForeground(paused.status, text), feedback.warning.base)
+    assert.equal(statusForeground(stage.status, text), expected)
+    assert.equal(statusForeground(stage.tasks[0].status, text), feedback.info.base)
+    assert.equal(statusForeground(stage.tasks[1].status, text), text.muted)
+    assert.equal(statusForeground(stage.tasks[2].status, text), feedback.success.base)
   }
 })
 

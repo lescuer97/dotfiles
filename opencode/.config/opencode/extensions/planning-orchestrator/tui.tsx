@@ -4,7 +4,7 @@ import { For, Show } from "solid-js"
 import { setupView, activate, statusForeground, type View, type Open } from "./view.ts"
 
 function makeEntry(context: Plugin.Context, open: Open) {
-  return function Entry(props: { id?: string; root: boolean; text: string }) {
+  return function Entry(props: { id?: string; root: boolean; text: string; status: string }) {
     return (
       <box
         onMouseUp={(event) => {
@@ -16,7 +16,7 @@ function makeEntry(context: Plugin.Context, open: Open) {
           )
         }}
       >
-        <text fg={context.theme.text.base} selectable={false}>
+        <text fg={statusForeground(props.status, context.theme.text)} selectable={false}>
           {props.text}
           {props.id ? " ↗" : ""}
         </text>
@@ -27,6 +27,7 @@ function makeEntry(context: Plugin.Context, open: Open) {
 
 function sidebar(context: Plugin.Context, { sidebarPlan }: View, open: Open) {
   const Entry = makeEntry(context, open)
+  const foreground = (status: string) => statusForeground(status, context.theme.text)
   return context.ui.slot({
     append: "sidebar.content",
     render: (input) => (
@@ -34,25 +35,25 @@ function sidebar(context: Plugin.Context, { sidebarPlan }: View, open: Open) {
         {(value) => (
           <box flexDirection="column" gap={1}>
             <box>
-              <text fg={statusForeground(value.status, context.theme.text)}>
+              <text fg={foreground(value.status)}>
                 <b>{value.title}</b>
               </text>
-              <text fg={statusForeground(value.status, context.theme.text)}>{value.progress}</text>
+              <text fg={foreground(value.status)}>{value.progress}</text>
             </box>
             <For each={value.stages}>
               {(stage) => (
                 <box flexDirection="column">
-                  <Entry {...stage.entry} text={stage.text} />
-                  <text>{stage.description}</text>
+                  <Entry {...stage.entry} text={stage.text} status={stage.status} />
+                  <text fg={foreground(stage.status)}>{stage.description}</text>
                   <Show when={stage.issue}>
-                    <text>{stage.issue}</text>
+                    <text fg={foreground(stage.status)}>{stage.issue}</text>
                   </Show>
                   <Show when={stage.worktree_path}>
-                    <text>{stage.worktree_path}</text>
+                    <text fg={foreground(stage.status)}>{stage.worktree_path}</text>
                   </Show>
                   <box paddingLeft={2} flexDirection="column">
                     <For each={stage.tasks}>
-                      {(task) => <Entry {...task.entry} text={task.text} />}
+                      {(task) => <Entry {...task.entry} text={task.text} status={task.status} />}
                     </For>
                   </box>
                 </box>
