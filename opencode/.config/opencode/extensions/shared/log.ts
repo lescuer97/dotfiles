@@ -1,10 +1,12 @@
 type Fields = Record<string, string | number | boolean>
 
-export function createLogger(extension: "planning-orchestrator" | "editor-interactions") {
-  const enabled = (process.env.NODE_DEBUG ?? "")
-    .toLowerCase()
-    .split(",")
-    .some((name) => name.trim() === extension || name.trim() === "*")
+const selectors = (process.env.NODE_DEBUG ?? "")
+  .toLowerCase()
+  .split(",")
+  .map((name) => name.trim())
+
+function createLogger(extension: "planning-orchestrator" | "editor-interactions") {
+  const enabled = selectors.includes(extension) || selectors.includes("*")
 
   function write(level: "debug" | "error", event: string, fields?: Fields) {
     if (!enabled) return
@@ -24,3 +26,6 @@ export function createLogger(extension: "planning-orchestrator" | "editor-intera
     error: (event: string, fields?: Fields) => write("error", event, fields),
   }
 }
+
+export const planningLogger = createLogger("planning-orchestrator")
+export const editorLogger = createLogger("editor-interactions")

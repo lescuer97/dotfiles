@@ -3,9 +3,8 @@ import { mkdtempSync, rmdirSync, unlinkSync } from "node:fs"
 import { createServer, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { isAbsolute, join } from "node:path"
-import { createLogger } from "../shared/log.ts"
+import { editorLogger as logger } from "../shared/log.ts"
 
-const logger = createLogger("editor-interactions")
 const maxLine = 16 * 1024
 type Rejection = "unlinked" | "api"
 
