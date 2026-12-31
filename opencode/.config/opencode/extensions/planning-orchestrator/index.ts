@@ -7,6 +7,7 @@ import {
   checkout,
   createStage,
   integrateStage,
+  stageReview,
   taskCommits,
   taskHead,
 } from "./git.ts"
@@ -454,6 +455,26 @@ function registerRpc(state: Orchestrator) {
   const { ctx } = state
   const { location } = ctx
   return ctx.rpc.register(Planning, {
+    async stageReview({ sessionID, stageSessionID }) {
+      try {
+        await state.owner(sessionID)
+        const { root } = await checkout(location.directory)
+        const entries = await new PlanStore(root).discover()
+        const matches = entries.flatMap(({ plan }) =>
+          [plan, ...plan.stages.flatMap((s) => [s, ...s.tasks])]
+            .filter((node) => node.session_id === stageSessionID)
+            .map((node) => ({ plan, node })),
+        )
+        if (matches.length !== 1) return { review: null }
+        const [{ plan, node: s }] = matches
+        if (plan.session_id !== sessionID || !("tasks" in s)) return { review: null }
+        await state.member(plan, s)
+        return { review: await stageReview(root, plan.target_branch, s) }
+      } catch {
+        log("rpc.stageReview", { outcome: "failed" })
+        return { review: null }
+      }
+    },
     async overview({ sessionID }) {
       try {
         await state.owner(sessionID)
@@ -840,7 +861,7 @@ function registerStageTools(tools: ToolContext) {
       const snapshot: Review = { revision: plan.revision, stage: s.id, head: args.verified_head }
       requireState(isDeepStrictEqual(running.review, snapshot), reprepare)
       try {
-        s.merge_commit = await integrateStage(root, plan.target_branch, s, args.verified_head)
+        Object.assign(s, await integrateStage(root, plan.target_branch, s, args.verified_head))
         s.status = "MERGED"
         if (plan.stages.every((s) => s.status === "MERGED")) plan.status = "COMPLETED"
       } catch (error) {

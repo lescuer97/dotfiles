@@ -1,4 +1,4 @@
-import { lstat, mkdir, realpath } from "node:fs/promises"
+import { constants, lstat, mkdir, open, realpath } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join } from "node:path"
 import { simpleGit } from "simple-git"
@@ -62,14 +62,20 @@ export async function approvalPaths(directory: string, stage?: StageRef): Promis
   return paths
 }
 
-async function cleanHead(path: string, expected: string, role: "target" | "stage") {
+async function checkoutHead(
+  path: string,
+  expected: string,
+  role: "target" | "stage",
+  clean = true,
+) {
   const { root, branch } = await checkout(path)
   if (root !== path || branch !== expected) {
     log("git.checkout.rejected", { role, reason: "checkout_mismatch" })
     throw new Error(`Expected ${expected} checked out at ${path}`)
   }
   if (
-    await git(root, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
+    clean &&
+    (await git(root, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"))
   ) {
     log("git.checkout.rejected", { role, reason: "dirty" })
     throw new Error(`Expected a clean worktree at ${path}`)
@@ -92,7 +98,7 @@ async function ensureDirectory(path: string): Promise<void> {
 export async function createStage(directory: string, targetBranch: string, stageId: string) {
   const root = await realpath(directory)
   const { worktree_path, branch } = stageLocation(root, { id: stageId })
-  const base_commit = await cleanHead(root, targetBranch, "target")
+  const base_commit = await checkoutHead(root, targetBranch, "target")
   await ensureDirectory(dirname(worktree_path))
   const existing = await lstat(worktree_path).catch((error) => {
     if (error.code !== "ENOENT") throw error
@@ -108,6 +114,12 @@ export async function createStage(directory: string, targetBranch: string, stage
 
 export async function taskHead(directory: string, stage: StageRef): Promise<string> {
   const root = await realpath(directory)
+  const head = await registeredHead(root, stage, true)
+  await verifyHistory(root, stage, head)
+  return head
+}
+
+async function registeredHead(root: string, stage: StageRef, clean: boolean) {
   const { worktree_path, branch } = stageLocation(root, stage)
   if (stage.worktree_path !== worktree_path || stage.branch !== branch) {
     log("git.head.rejected", { reason: "metadata_mismatch" })
@@ -131,7 +143,10 @@ export async function taskHead(directory: string, stage: StageRef): Promise<stri
     log("git.head.rejected", { reason: "repository_mismatch" })
     throw new Error("Stage belongs to a different repository")
   }
-  const head = await cleanHead(worktree_path, branch, "stage")
+  return checkoutHead(worktree_path, branch, "stage", clean)
+}
+
+async function verifyHistory(root: string, stage: StageRef, head: string) {
   const required = new Set<string>()
   if (stage.base_commit !== undefined) required.add(stage.base_commit)
   for (const { commits } of stage.tasks ?? []) {
@@ -148,7 +163,60 @@ export async function taskHead(directory: string, stage: StageRef): Promise<stri
     throw new Error("Stage HEAD no longer contains the stage base or a recorded task tip")
   }
   log("git.head.ok")
-  return head
+}
+
+// Read the old OID from the same update: adjacent reflog entries can have gaps.
+async function integrationBase(root: string, ref: string, head: string) {
+  if ((await git(root, "rev-parse", "--show-ref-format")) !== "files") return null
+  await git(root, "show-ref", "--verify", "--quiet", ref)
+  const path = join(await gitDirectory(root), "logs", ref)
+  await requireCanonical(path)
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    if (!(await file.stat()).isFile()) return null
+    const log = await file.readFile("utf8")
+    if (!log.endsWith("\n")) return null
+    const matches = log.split("\n").filter((line) => line.endsWith(`\tmerge ${head}: Fast-forward`))
+    if (matches.length !== 1) return null
+    const record = /^([a-f0-9]+) ([a-f0-9]+) [^<>\t]+ <[^<>\t]*> \d+ [+-]\d{4}\t[^\t]+$/
+    const [, old, next] = record.exec(matches[0]) ?? []
+    if (next !== head || old === head) return null
+    return old
+  } finally {
+    await file.close()
+  }
+}
+
+export async function stageReview(
+  root: string,
+  targetBranch: string,
+  stage: StageRef & { status: string; integration_base?: string; merge_commit?: string },
+) {
+  if (!stage.worktree_path || !stage.base_commit || stage.status === "NOT_STARTED") return null
+  const ref = `refs/heads/${targetBranch}`
+  if (targetBranch === stage.branch) return null
+  await git(root, "check-ref-format", ref)
+  const current = await registeredHead(root, stage, false)
+  let head = current
+  let base
+  if (stage.status === "MERGED") {
+    if (!stage.merge_commit) return null
+    head = stage.merge_commit
+    await requireAncestor(root, head, current, "Stage no longer contains integrated HEAD")
+    base = stage.integration_base ?? (await integrationBase(root, ref, head).catch(() => null))
+    if (!base) return null
+    await requireAncestor(root, base, head, "Invalid integration range")
+  } else {
+    if (stage.merge_commit !== undefined || stage.integration_base !== undefined) return null
+    const target = await git(root, "show-ref", "--verify", "--hash", ref)
+    base = await git(root, "merge-base", "--all", target, current)
+    checkHash(base, current)
+  }
+  await verifyHistory(root, stage, head)
+  await requireAncestor(root, stage.base_commit, base, "Target history changed")
+  return stage.status === "MERGED"
+    ? { root: stage.worktree_path, base, head }
+    : { root: stage.worktree_path, base }
 }
 
 function checkHash(hash: string, head: string) {
@@ -179,9 +247,9 @@ export async function integrateStage(
   targetBranch: string,
   stage: StageRef,
   verifiedHead: string,
-): Promise<string> {
+) {
   const root = await realpath(directory)
-  const target = await cleanHead(root, targetBranch, "target")
+  const target = await checkoutHead(root, targetBranch, "target")
   const head = await taskHead(root, stage)
   if (head !== verifiedHead) {
     log("git.integrate.rejected", { reason: "stale_head" })
@@ -193,12 +261,14 @@ export async function integrateStage(
     head,
     `Cannot fast-forward. Main agent must merge ${targetBranch} into ${stage.branch}, then reverify the stage.`,
   )
+  if ((await checkoutHead(root, targetBranch, "target")) !== target)
+    throw new Error("Target HEAD changed before integration")
   await git(root, "merge", "--ff-only", "--no-squash", "--no-overwrite-ignore", head)
-  const result = await cleanHead(root, targetBranch, "target")
+  const result = await checkoutHead(root, targetBranch, "target")
   if (result !== head) {
     log("git.integrate.failed", { reason: "result_mismatch" })
     throw new Error("Target HEAD does not match verified stage HEAD")
   }
   log("git.integrate.ok")
-  return result
+  return { merge_commit: result, integration_base: target }
 }

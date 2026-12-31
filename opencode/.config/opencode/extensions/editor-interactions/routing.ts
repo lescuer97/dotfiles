@@ -22,7 +22,7 @@ type Client = {
       Promise<{ sessionID: string; type: string; delivery?: string; id: string }>
   }
   rpc: {
-    call(input: { rpcID: string; method: string; location: { directory: string }; input: { sessionID: string } },
+    call(input: { rpcID: string; method: string; location: { directory: string }; input: { sessionID: string; stageSessionID?: string } },
       options: Options): Promise<{ output?: unknown }>
   }
 }
@@ -44,14 +44,48 @@ function rows(value: unknown) {
   return value
 }
 
-async function resolve(client: Client, { chat, directory }: Route, signal: AbortSignal) {
-  async function get(sessionID: string) {
+function reader(client: Client, signal: AbortSignal) {
+  return async function get(sessionID: string) {
     const info = await client.session.get({ sessionID }, { signal })
     if (info.id !== sessionID || !info.projectID || info.time.archived !== undefined ||
       info.location.workspaceID || !isAbsolute(info.location.directory)) throw new Error("Invalid session")
     return info
   }
+}
 
+function validOwner(owner: Session, source: Session) {
+  return !owner.fork && owner.parentID === undefined && !planning(owner) && owner.projectID === source.projectID &&
+    !["plan", "worker", "security", "explore"].includes(owner.agent ?? "")
+}
+
+function hash(value: unknown): value is string {
+  return typeof value === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value)
+}
+
+// Only an ordinary route may fall back to dirty-tree review.
+export async function stageReview(client: Client, { chat, directory }: Route, signal: AbortSignal) {
+  const get = reader(client, signal)
+  const source = await get(chat)
+  if (source.location.directory !== directory) return null
+  if (!planning(source) || Object.hasOwn(source.metadata!, "planningTask")) return
+  const { planningOwner, planningStage } = source.metadata!
+  if (!valid(chat) || !valid(planningOwner) || planningOwner === chat || !valid(planningStage) ||
+    source.agent !== "plan" || source.parentID !== undefined || source.fork) return null
+  const owner = await get(planningOwner)
+  if (!validOwner(owner, source)) return null
+  const { output } = await client.rpc.call({
+    rpcID: "planning-orchestrator", method: "stageReview",
+    location: { directory: owner.location.directory }, input: { sessionID: owner.id, stageSessionID: source.id },
+  }, { signal })
+  if (signal.aborted || !record(output) || !record(output.review)) return null
+  const { root, base, head } = output.review
+  if (root !== directory || !hash(base) ||
+    (head !== undefined && (!hash(head) || head.length !== base.length))) return null
+  return { root, revision: head ? `${base}..${head}` : base }
+}
+
+async function resolve(client: Client, { chat, directory }: Route, signal: AbortSignal) {
+  const get = reader(client, signal)
   const source = await get(chat)
   if (source.location.directory !== directory) return
   if (!planning(source)) return { destination: chat, project: source.projectID }
@@ -61,8 +95,7 @@ async function resolve(client: Client, { chat, directory }: Route, signal: Abort
   const direct = Object.hasOwn(source.metadata!, "planningTask")
   if (direct && !valid(planningTask)) return
   const owner = await get(ownerID)
-  if (owner.fork || owner.parentID !== undefined || planning(owner) || owner.projectID !== source.projectID ||
-    ["plan", "worker", "security", "explore"].includes(owner.agent ?? "")) return
+  if (!validOwner(owner, source)) return
   const ownerDirectory = owner.location.directory
   const { output } = await client.rpc.call({
     rpcID: "planning-orchestrator", method: "overview",

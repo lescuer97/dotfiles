@@ -10,6 +10,7 @@ import {
   checkout,
   createStage,
   integrateStage,
+  stageReview,
   taskCommits,
   taskHead,
 } from "./git.ts"
@@ -99,7 +100,7 @@ test("Git diagnostics are opt-in and contain only fixed outcomes", async (t) => 
     if (process.env.NODE_DEBUG) {
       const stage = { id, ...await createStage(root, "main", id) }
       await assert.rejects(integrateStage(root, "main", stage, "private-sentinel"), /reverify/)
-      assert.equal(await integrateStage(root, "main", stage, base), base)
+      assert.deepEqual(await integrateStage(root, "main", stage, base), { merge_commit: base, integration_base: base })
     }
   `
   for (const section of ["", "planning-orchestrator"]) {
@@ -157,7 +158,10 @@ test("lists task commits oldest first and fast-forwards only the verified head",
   assert.equal(git(root, "rev-parse", "HEAD"), base)
   await assert.rejects(integrateStage(root, "main", stage, first), /reverify/)
   assert.equal(git(root, "rev-parse", "HEAD"), base)
-  assert.equal(await integrateStage(root, "main", stage, head), head)
+  assert.deepEqual(await integrateStage(root, "main", stage, head), {
+    merge_commit: head,
+    integration_base: base,
+  })
   assert.equal(git(root, "rev-parse", "HEAD"), head)
 })
 
@@ -177,6 +181,34 @@ test("a verified rewind cannot drop a recorded task tip or stage base", async (t
     taskHead(root, { ...stage, tasks: [{ commits: ["--all"] }] }),
     /full commit hash/,
   )
+})
+
+test("review excludes synced target work and pins the fast-forward range", async (t) => {
+  const { root, stage, path } = await fixture(t)
+  const live = { ...stage, status: "ACTIVE" }
+  await commit(path, "stage")
+  const base = await commit(root, "target")
+  git(path, "merge", "--no-edit", "main")
+  const head = git(path, "rev-parse", "HEAD")
+  assert.deepEqual(await stageReview(root, "main", live), { root: path, base })
+  await assert.rejects(stageReview(root, "main", { ...live, worktree_path: root }), /Invalid/)
+  const merged = {
+    ...stage,
+    status: "MERGED",
+    ...(await integrateStage(root, "main", stage, head)),
+  }
+  await commit(root, "later")
+  await commit(path, "unrelated")
+  assert.deepEqual(await stageReview(root, "main", merged), { root: path, base, head })
+  const legacy = { ...merged, integration_base: undefined }
+  assert.deepEqual(await stageReview(root, "main", legacy), { root: path, base, head })
+  git(root, "branch", "other")
+  assert.equal(await stageReview(root, "other", legacy), null)
+  git(root, "reset", "--keep", base)
+  git(root, "merge", "--ff-only", head)
+  assert.equal(await stageReview(root, "main", legacy), null)
+  assert.deepEqual(await stageReview(root, "main", merged), { root: path, base, head })
+  await assert.rejects(stageReview(root, "main", { ...merged, merge_commit: "HEAD" }), /hash/)
 })
 
 test("divergence requires intervention without changing either tip", async (t) => {

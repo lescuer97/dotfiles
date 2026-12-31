@@ -2,6 +2,7 @@ import { Rpc } from "@opencode/plugin/rpc"
 import { z } from "zod"
 
 const session = z.strictObject({ sessionID: z.string() })
+const hash = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
 const task = z.object({
   agent: z.string(),
   name: z.string(),
@@ -27,6 +28,12 @@ const plan = z.object({
 export const Planning = Rpc.define({
   id: "planning-orchestrator",
   methods: {
+    stageReview: {
+      input: session.extend({ stageSessionID: z.string() }),
+      output: z.strictObject({
+        review: z.strictObject({ root: z.string(), base: hash, head: hash.optional() }).nullable(),
+      }),
+    },
     overview: {
       input: session,
       output: z.strictObject({ plan: plan.nullable() }),

@@ -83,6 +83,7 @@ export const StageSchema = stageDraft.extend({
   session_id: optional,
   base_commit: optional,
   merge_commit: optional,
+  integration_base: optional,
   issue: optional,
 })
 export type Stage = z.infer<typeof StageSchema>

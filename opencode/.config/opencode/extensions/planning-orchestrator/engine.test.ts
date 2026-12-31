@@ -93,6 +93,8 @@ test("owner dispatch, reload, review and integration", async (t) => {
   const permissions = new Map<string, string[]>()
   type Overview = (input: { sessionID: string }) => Promise<{ plan: unknown }>
   let overview!: Overview
+  type StageReview = (input: { sessionID: string; stageSessionID: string }) => Promise<unknown>
+  let stageReview!: StageReview
   const updates: unknown[] = []
   const skills = [{ id: "other", name: "handoff-prompt", content: "unrelated" }]
   const denial = Object.assign(new Error("Permission denied"), { feedback: "Inspect only" })
@@ -184,8 +186,9 @@ test("owner dispatch, reload, review and integration", async (t) => {
       },
     },
     rpc: {
-      register(_: unknown, handlers: { overview: Overview }) {
+      register(_: unknown, handlers: { overview: Overview; stageReview: StageReview }) {
         overview = handlers.overview
+        stageReview = handlers.stageReview
         return {
           events: {
             emit(name: string, data: unknown) {
@@ -394,7 +397,19 @@ test("owner dispatch, reload, review and integration", async (t) => {
   )
   const worker = sessions.get(started.plan.stages[0].tasks[0].session_id)
   const parent = sessions.get(started.plan.stages[0].session_id)
-  assert.ok(worker && parent)
+  assert.ok(worker)
+  assert.ok(parent)
+  const request = { sessionID: main.id, stageSessionID: started.plan.stages[0].session_id }
+  const live = { review: { root: worktree, base: verified_head } }
+  assert.deepEqual(await stageReview(request), live)
+  assert.deepEqual(await stageReview({ ...request, stageSessionID: String(worker.id) }), {
+    review: null,
+  })
+  for (const mismatch of [{ projectID: "other" }, { location: main.location }, { metadata: {} }]) {
+    sessions.set(request.stageSessionID, { ...parent, ...mismatch })
+    assert.deepEqual(await stageReview(request), { review: null })
+  }
+  sessions.set(request.stageSessionID, parent)
   assert.deepEqual(parent.permissions, [
     ...main.permissions,
     { action: "*", resource: "*", effect: "deny" },
@@ -480,12 +495,14 @@ test("owner dispatch, reload, review and integration", async (t) => {
   assert.ok(child)
   Object.assign(child, { outcome: "succeeded", time: { idle: 6 } })
   await writeFile(join(worktree, "example"), "verified\n")
+  assert.deepEqual(await stageReview(request), live)
   await call(runner, "plan_read", review)
   git(worktree, "add", "example")
   git(worktree, "commit", "-qm", "example")
   const head = git(worktree, "rev-parse", "HEAD")
   const done = await call(runner, "task_finish", { ...finish, verified_head: head })
   assert.deepEqual(done.scheduling.newly_ready_for_review, ["WP1"])
+  assert.deepEqual(await stageReview(request), live)
   assert.deepEqual((await call(runner, "plan_read")).ready_for_review, ["WP1"])
   const merge = { ...stage, verified_head: head }
   await assert.rejects(call(runner, "stage_merge", merge), /prepare_review/)
@@ -544,6 +561,12 @@ test("owner dispatch, reload, review and integration", async (t) => {
   assert.deepEqual(await call(runner, "plan_read"), { plan: null })
   const history = await readFile(original)
   assert.deepEqual((await overview({ sessionID: main.id })).plan, completed)
+  assert.deepEqual(await stageReview(request), { review: { ...live.review, head } })
+  const ambiguous = JSON.parse(history.toString())
+  ambiguous.stages[1].session_id = request.stageSessionID
+  await writeFile(original, JSON.stringify(ambiguous))
+  assert.deepEqual(await stageReview(request), { review: null })
+  await writeFile(original, history)
   assert.equal(notices.length, 1)
   assert.doesNotMatch(JSON.stringify([prompts, notices, completed]), /diff body|commit body/)
   assert.equal(prompts.length, 7)
@@ -559,7 +582,9 @@ test("owner dispatch, reload, review and integration", async (t) => {
   assert.ok(nextPlan.created_at > completed.created_at)
   assert.equal(nextPlan.status, "DRAFT")
   assert.deepEqual(await overview({ sessionID: main.id }), { plan: nextPlan })
+  assert.deepEqual(await stageReview(request), { review: { ...live.review, head } })
   sessions.set("foreign", { ...main, id: "foreign" })
+  assert.deepEqual(await stageReview({ ...request, sessionID: "foreign" }), { review: null })
   assert.deepEqual(await overview({ sessionID: foreign.sessionID }), { plan: null })
   await call(runner, "plan_control", { action: "start" })
   await call(runner, "plan_read", prepare)

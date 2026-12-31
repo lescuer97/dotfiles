@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { reviewRouting } from "./routing.ts"
+import { reviewRouting, stageReview } from "./routing.ts"
 
 const text = "src/index.ts:12-19\n  keep this range\n"
 const route = { chat: "stage", directory: "/tree" }
@@ -25,9 +25,10 @@ function fixture(chat = "stage") {
     hook: () => {},
     ack: { sessionID: "", id: "message", type: "user", delivery: chat === "plain" ? "queue" : "steer" },
     calls: [] as unknown[],
+    review: null as unknown,
     prompts: [] as unknown[],
   }
-  const routing = reviewRouting({
+  const client: Client = {
     session: {
       async get({ sessionID }) { return sessions[sessionID] },
       async prompt(input) {
@@ -39,13 +40,47 @@ function fixture(chat = "stage") {
       async call(input) {
         state.calls.push(input)
         state.hook()
-        return { output: { plan } }
+        return { output: { plan, review: state.review } }
       },
     },
-  }, () => state.current)
-  return { sessions, state, task, stage, plan, open: () => routing.open(state.current, signal),
+  }
+  const routing = reviewRouting(client, () => state.current)
+  return { sessions, state, task, stage, plan, review: () => stageReview(client, { ...route, chat }, signal),
+    open: () => routing.open(state.current, signal),
     send: (id = "child", abort = signal) => routing.submit(id, text, abort) }
 }
+
+test("only stage logs request owner comparisons, independent of active tasks", async () => {
+  for (const chat of ["plain", "owner", "child"]) {
+    const f = fixture(chat)
+    await f.review()
+    assert.deepEqual(f.state.calls, [])
+  }
+  const f = fixture()
+  f.stage.tasks = []
+  const root = "/tree"
+  const base = "a".repeat(64)
+  const head = "b".repeat(64)
+  f.state.review = { root, base }
+  assert.deepEqual(await f.review(), { root, revision: base })
+  assert.deepEqual(f.state.calls, [{ rpcID: "planning-orchestrator", method: "stageReview",
+    location: { directory: "/repo" }, input: { sessionID: "owner", stageSessionID: "stage" } }])
+  f.state.review = { root, base, head }
+  assert.deepEqual(await f.review(), { root, revision: `${base}..${head}` })
+  for (const review of [null, { root: "/wrong", base }, { root, base: "HEAD" },
+    { root, base: `${base};ls` }, { root, base: `${base}\n` }, { root, base, head: `${head}|quit` },
+    { root, base, head: head.slice(0, 40) },
+    { root, base, head: head.toUpperCase() }, { root, base, head: null }]) {
+    f.state.review = review
+    assert.equal(await f.review(), null)
+  }
+  f.state.review = { root, base }
+  f.sessions.owner.projectID = "other"
+  assert.equal(await f.review(), null)
+  f.sessions.owner.projectID = "project"
+  f.sessions.stage.fork = {}
+  assert.equal(await f.review(), null)
+})
 
 for (const chat of ["plain", "stage", "child"]) {
   test(`review from ${chat} sends once to the confirmed destination`, async () => {
