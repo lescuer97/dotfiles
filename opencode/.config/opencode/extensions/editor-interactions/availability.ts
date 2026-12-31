@@ -1,8 +1,13 @@
 import { isAbsolute } from "node:path"
 import { editorLogger as logger } from "../shared/log.ts"
+import type { stageReview } from "./routing"
+
+export type Visibility = { directory: string; chat?: string; stage: boolean; clean: boolean }
 
 export function activate(options: {
-  directorySignal: [() => string | undefined, (directory: string | undefined) => void]
+  visibility: [() => Visibility | undefined, (value: Visibility | undefined) => void]
+  currentSessionID: () => string | undefined
+  stageReview: (chat: string, directory: string) => ReturnType<typeof stageReview>
   tmux?: string
   pane?: string
   location: () => { directory: string; workspaceID?: unknown } | null | undefined
@@ -11,7 +16,7 @@ export function activate(options: {
   probe: (pid: number) => void
   run: (file: string, args: string[], cwd?: string) => Promise<string>
   opening: () => boolean
-  review: () => Promise<void>
+  review: (diff: boolean) => Promise<void>
 }) {
   const { tmux, pane, run } = options
   logger.debug("activation", { state: tmux ? "active" : "outside-tmux" })
@@ -19,7 +24,7 @@ export function activate(options: {
   const sessionIndex = /,\d+,(\d+)$/.exec(tmux)?.[1]
   const origin = pane && /^%\d+$/.test(pane) ? pane : undefined
   const target = origin ?? (sessionIndex ? `$${sessionIndex}:` : undefined)
-  const [changedDirectory, setChangedDirectory] = options.directorySignal
+  const [visibility, setVisibility] = options.visibility
   let localServer: boolean | undefined
   let refreshing = false
   let disposed = false
@@ -36,24 +41,38 @@ export function activate(options: {
     if (location && !location.workspaceID && isAbsolute(location.directory)) return location.directory
   }
 
-  function available() {
-    const directory = currentDirectory()
-    const visible = !disposed && directory !== undefined && directory === changedDirectory()
-    report("availability", visible ? "visible" : "hidden")
-    return visible
+  function current() {
+    const value = visibility()
+    if (!disposed && value && currentDirectory() === value.directory && options.currentSessionID() === value.chat) return value
+  }
+
+  function invalidate() {
+    if (visibility() && !current()) {
+      setVisibility(undefined)
+      report("availability", "hidden")
+    }
   }
 
   function commands() {
-    return available() ? [{
-      id: "editor-interactions.neovim",
-      title: "Neovim",
+    const captured = current()
+    if (!captured) return []
+    const command = (name: string, title: string) => ({
+      id: `editor-interactions.${name}`,
+      title,
       palette: true as const,
-      slash: { name: "neovim" },
-      run: options.review,
-    }] : []
+      slash: { name },
+      run: async () => {
+        if (current() === captured) await options.review(name === "nvimdiff")
+      },
+    })
+    const diff = command("nvimdiff", "Diffview")
+    return captured.clean ? [diff] : [command("neovim", "Neovim"), diff]
   }
 
-  async function check(directory: string) {
+  async function check(directory: string, polling = false) {
+    const chat = options.currentSessionID()
+    const previous = current()
+    let hide = !polling && !!chat
     let stage = "server"
     try {
       if (localServer === undefined) {
@@ -76,13 +95,23 @@ export function activate(options: {
       ])).trim()
       if (!/^\$\d+$/.test(session)) return report("check", "invalid-session")
 
+      if (polling && previous?.stage) return { session, stage: true }
+      if (chat && (!polling || !previous)) {
+        stage = "stage"
+        const review = await options.stageReview(chat, directory)
+        if (review === null || (!review && previous?.stage)) return
+        hide = false
+        if (review) return { session, stage: true, review }
+      }
       stage = "git"
       const status = await run("git", ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=normal"], directory)
       report("check", status ? "dirty" : "clean")
-      if (status) return session
+      return { session, clean: !status }
     } catch (error) {
       report("check", `${stage}-failed`)
       throw error
+    } finally {
+      if (hide && previous === visibility()) setVisibility(undefined)
     }
   }
 
@@ -90,12 +119,17 @@ export function activate(options: {
     if (refreshing || options.opening() || disposed) return
     refreshing = true
     const directory = currentDirectory()
-    const dirty = directory && await check(directory).catch(() => undefined)
+    const chat = options.currentSessionID()
+    invalidate()
+    const previous = visibility()
+    const result = directory && await check(directory, true).catch(() => undefined)
     refreshing = false
-    if (disposed || directory !== currentDirectory()) return report("refresh", "stale")
+    if (disposed || previous !== visibility() || directory !== currentDirectory() || chat !== options.currentSessionID()) return report("refresh", "stale")
     report("refresh", directory ? "applied" : "no-local-directory")
-    setChangedDirectory(dirty ? directory : undefined)
-    available()
+    if (!result || !directory) setVisibility(undefined)
+    else if (previous?.stage !== !!result.stage || previous.clean !== !!result.clean)
+      setVisibility({ directory, chat, stage: !!result.stage, clean: !!result.clean })
+    report("availability", visibility() ? "visible" : "hidden")
   }
 
   void refresh()
@@ -106,5 +140,5 @@ export function activate(options: {
     report("refresh", "stopped")
   }
 
-  return { origin, currentDirectory, check, refresh, commands, available, dispose }
+  return { origin, currentDirectory, check, refresh, commands, invalidate, available: () => current()?.clean === false, dispose }
 }

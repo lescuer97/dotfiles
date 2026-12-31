@@ -10,14 +10,19 @@ function fixture() {
   const state = {
     chat: "passive" as string | undefined, directory: "/private tree/sub", disposed: false,
     destination: "active" as string | undefined, socket: "/secret/socket",
-    windows: "", fail: "", during: (_step: string) => {},
+    windows: "", fail: "", clean: false, during: (_step: string) => {},
+    stage: undefined as { root: string; revision: string } | undefined,
   }
   const review = createReview({
     currentSessionID: () => state.chat,
     currentDirectory: () => state.directory,
     disposed: () => state.disposed,
     socket: () => state.socket,
-    check: async () => "$7",
+    check: async () => state.fail === "check" ? undefined : { session: "$7", review: state.stage, clean: state.clean },
+    startDiff: async (_, target, root, revision) => {
+      calls.push(["comparison", root, target, revision])
+      if (state.fail === "comparison") throw new Error("private")
+    },
     refresh: () => {},
     showError: message => errors.push(message),
     open: async route => {
@@ -42,9 +47,11 @@ function fixture() {
   return { ...review, state, calls, errors, routes }
 }
 
-function focus(window: string, link: string) {
+function focus(window: string, link: string, mode?: string) {
   const target = `$7:${window}`
-  return ["tmux", "", "set-option", "-w", "-t", target, "@opencode-review-root",
+  return ["tmux", "",
+    ...(mode ? ["set-option", "-w", "-t", target, "@opencode-review-mode", mode, ";"] : []),
+    "set-option", "-w", "-t", target, "@opencode-review-root",
     Buffer.from("/private tree").toString("base64url"),
     ";", "set-option", "-w", "-t", target, "@opencode-queue", link,
     ";", "select-window", "-t", target]
@@ -62,6 +69,64 @@ test("overlapping clicks create one detached pair and link the resolved worker",
   ])
   assert.equal(f.opening(), false)
   assert.deepEqual(f.errors, [])
+})
+
+test("stage pairs open a fresh comparison with a queue link", async () => {
+  const f = fixture()
+  const revision = "a".repeat(40) + ".." + "b".repeat(40)
+  f.state.stage = { root: "/private tree", revision }
+  f.state.windows = "@3 1 0 0 2"
+  await f.reviewChanges()
+  assert.deepEqual(f.calls[1].slice(-2), ["env", "nvim"])
+  assert.deepEqual(f.calls[2], ["comparison", "/private tree", "$7:@8", revision])
+  assert.deepEqual(f.calls[3], focus("@8", "active /secret/socket", "wp:pair"))
+  assert.deepEqual(f.errors, [])
+})
+
+test("nvimdiff opens fresh windows with a revision only for stages", async () => {
+  const f = fixture()
+  f.state.windows = "@3 1 0 0 2"
+  const revision = "a".repeat(40) + ".." + "b".repeat(40)
+  for (const stage of [true, false]) {
+    f.state.stage = stage ? { root: "/private tree", revision } : undefined
+    f.state.destination = stage ? undefined : "active"
+    f.state.clean = !stage
+    f.calls.length = 0
+    await f.reviewChanges(true)
+    assert.deepEqual(f.calls, [
+      ...stage ? [] : [["git", f.state.directory, "rev-parse", "--show-toplevel"]],
+      ["which", "", "nvim"],
+      ["tmux", "/private tree", "new-window", "-dP", "-t", "$7:", "-n", stage ? "WP Diffview" : "Diffview",
+        "-F", "#{window_id}", "env", "nvim", "-c", stage ? `DiffviewOpen ${revision}` : "DiffviewOpen"],
+      focus("@8", stage ? "" : "active /secret/socket", stage ? "wp:diff" : "diff"),
+    ])
+  }
+  assert.deepEqual(f.errors, [])
+  f.calls.length = 0
+  await f.reviewChanges()
+  assert.deepEqual(f.calls, [])
+})
+
+test("ordinary review excludes WP and diff windows even with matching encoded roots or legacy panes", async () => {
+  const f = fixture()
+  f.state.windows = "@1 1 0 0 2 wp:pair\n@2 1 0 0 1 wp:diff\n@3 0 1 1 2 wp:pair\n@4 1 0 0 1 diff\n"
+  await f.reviewChanges()
+  assert.match(f.calls[1].at(-1)!, /#\{@opencode-review-mode\}$/)
+  assert.equal(f.calls.some(c => c.includes("list-panes")), false)
+  assert.deepEqual(f.calls.at(-1), focus("@8", "active /secret/socket"))
+})
+
+test("invalid diff and failed Lazygit setup never focus or queue", async () => {
+  const f = fixture()
+  f.state.fail = "check"
+  await f.reviewChanges(true)
+  assert.deepEqual(f.calls, [])
+  f.state.stage = { root: "/private tree", revision: "a".repeat(40) }
+  f.state.fail = "comparison"
+  await f.reviewChanges()
+  assert.match(f.errors[1], /Lazygit.*\/nvimdiff/)
+  assert.deepEqual(f.calls.at(-1), ["tmux", "", "kill-window", "-t", "$7:@8"])
+  assert.deepEqual(f.routes, [])
 })
 
 test("marked and legacy matches reuse the current session window for ordinary chats", async () => {

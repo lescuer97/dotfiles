@@ -3,10 +3,10 @@ import { hostname } from "node:os"
 import { promisify } from "node:util"
 import { Plugin } from "@opencode/plugin/tui"
 import { MouseButton } from "@opentui/core"
-import { createSignal, Show } from "solid-js"
-import { reviewRouting } from "./routing"
+import { createComputed, createSignal, Show } from "solid-js"
+import { reviewRouting, stageReview } from "./routing"
 import { startQueue } from "./queue"
-import { activate } from "./availability"
+import { activate, type Visibility } from "./availability"
 import { createReview, title } from "./review"
 
 const exec = promisify(execFile)
@@ -22,7 +22,9 @@ export default Plugin.define({
     let opening = () => false
     const actions = activate({
       // The signal must share the renderer's Solid runtime.
-      directorySignal: createSignal<string>(),
+      visibility: createSignal<Visibility>(),
+      currentSessionID,
+      stageReview: (chat, directory) => stageReview(context.client, { chat, directory }, AbortSignal.timeout(4000)),
       tmux: process.env.TMUX,
       pane: process.env.TMUX_PANE,
       location: () => context.location,
@@ -31,7 +33,7 @@ export default Plugin.define({
       probe: (pid) => process.kill(pid, 0),
       run,
       opening: () => opening(),
-      review: () => review.reviewChanges(),
+      review: diff => review.reviewChanges(diff),
     })
     if (!actions) return
     const { origin, currentDirectory, check, refresh, available } = actions
@@ -61,10 +63,8 @@ export default Plugin.define({
     })
     opening = review.opening
 
-    context.keymap.layer(() => ({
-      mode: "global",
-      commands: actions.commands(),
-    }))
+    createComputed(actions.invalidate)
+    context.keymap.layer(() => ({ mode: "global", commands: actions.commands() }))
 
     function EditorInteractions() {
       const [hovered, setHovered] = createSignal(false)
