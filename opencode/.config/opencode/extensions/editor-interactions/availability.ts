@@ -1,7 +1,5 @@
 import { isAbsolute } from "node:path"
-import { createLogger } from "../shared/log.ts"
-
-const logger = createLogger("editor-interactions")
+import { editorLogger as logger } from "../shared/log.ts"
 
 export function activate(options: {
   directorySignal: [() => string | undefined, (directory: string | undefined) => void]

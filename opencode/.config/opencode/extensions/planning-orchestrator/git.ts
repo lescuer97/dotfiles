@@ -3,9 +3,9 @@ import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join } from "node:path"
 import { simpleGit } from "simple-git"
 import { z } from "zod"
-import { createLogger } from "../shared/log.ts"
+import { planningLogger as logger } from "../shared/log.ts"
 
-const log = createLogger("planning-orchestrator").debug
+const log = logger.debug
 
 export type StageRef = {
   id: string
@@ -46,7 +46,7 @@ function stageLocation(root: string, stage: StageRef) {
     log("git.location.rejected", { reason: "path_mismatch" })
     throw new Error("Invalid stage path")
   }
-  log("git.location.ok", {})
+  log("git.location.ok")
   return { worktree_path, branch: `stage/${id}` }
 }
 
@@ -102,7 +102,7 @@ export async function createStage(directory: string, targetBranch: string, stage
     throw new Error(`Stage path already exists: ${worktree_path}`)
   }
   await git(root, "worktree", "add", "-b", branch, "--", worktree_path, base_commit)
-  log("git.create.ok", {})
+  log("git.create.ok")
   return { worktree_path, branch, base_commit }
 }
 
@@ -147,7 +147,7 @@ export async function taskHead(directory: string, stage: StageRef): Promise<stri
     log("git.head.rejected", { reason: "missing_history" })
     throw new Error("Stage HEAD no longer contains the stage base or a recorded task tip")
   }
-  log("git.head.ok", {})
+  log("git.head.ok")
   return head
 }
 
@@ -199,6 +199,6 @@ export async function integrateStage(
     log("git.integrate.failed", { reason: "result_mismatch" })
     throw new Error("Target HEAD does not match verified stage HEAD")
   }
-  log("git.integrate.ok", {})
+  log("git.integrate.ok")
   return result
 }

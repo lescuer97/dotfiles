@@ -1,9 +1,9 @@
 import type { Plugin } from "@opencode/plugin/tui"
-import { createLogger } from "../shared/log.ts"
+import { planningLogger as logger } from "../shared/log.ts"
 import { createEffect, createRoot, createSignal } from "solid-js"
 import { Planning } from "./rpc.ts"
 
-const log = createLogger("planning-orchestrator").debug
+const log = logger.debug
 
 function watchPlugins(
   context: Plugin.Context,
@@ -146,7 +146,7 @@ function watchPlan(context: Plugin.Context) {
       request++
       dispose()
       cleanup()
-      log("tui.sidebar.disposed", {})
+      log("tui.sidebar.disposed")
     },
   }
 }

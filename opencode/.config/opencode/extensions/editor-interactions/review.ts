@@ -1,9 +1,8 @@
 import { Buffer } from "node:buffer"
 import { isAbsolute } from "node:path"
-import { createLogger } from "../shared/log.ts"
+import { editorLogger as logger } from "../shared/log.ts"
 import type { reviewRouting } from "./routing"
 
-const logger = createLogger("editor-interactions")
 export const title = "Review changes"
 const reviewRootOption = "@opencode-review-root"
 const reviewQueueOption = "@opencode-queue"

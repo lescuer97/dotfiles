@@ -15,9 +15,8 @@ import { dirname, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { isDeepStrictEqual, promisify } from "node:util"
 import { z } from "zod"
-import { createLogger } from "../shared/log.ts"
+import { planningLogger as logger } from "../shared/log.ts"
 
-const logger = createLogger("planning-orchestrator")
 const log = logger.debug
 
 const id = z.uuidv4()

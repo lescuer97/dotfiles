@@ -1,8 +1,6 @@
 import { isAbsolute } from "node:path"
 import { isDeepStrictEqual } from "node:util"
-import { createLogger } from "../shared/log.ts"
-
-const logger = createLogger("editor-interactions")
+import { editorLogger as logger } from "../shared/log.ts"
 
 type Route = { chat: string; directory: string }
 type Session = {
