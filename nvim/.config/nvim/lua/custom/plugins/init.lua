@@ -8,6 +8,7 @@ return {
 	"hrsh7th/vim-vsnip",
 	"RishabhRD/popfix",
 	"tpope/vim-fugitive",
+	{ "sindrets/diffview.nvim", cmd = "DiffviewOpen" },
 	-- Local development plugin
 	-- {
 	-- 	dir =  "/home/leo/Programar/trabajo/open_source/tabtabtab",
