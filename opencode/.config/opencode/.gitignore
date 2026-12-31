@@ -6,6 +6,7 @@ package-lock.json
 !/extensions/editor-interactions/package-lock.json
 !/extensions/planning-orchestrator/package.json
 !/extensions/planning-orchestrator/package-lock.json
+!/extensions/shared/package.json
 bun.lock
 plugins/nono-sandbox.ts
 skills/nono-sandbox
