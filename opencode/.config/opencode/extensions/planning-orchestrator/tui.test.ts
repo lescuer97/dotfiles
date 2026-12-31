@@ -4,9 +4,35 @@ import test from "node:test"
 import { setImmediate } from "node:timers/promises"
 import { Planning } from "./rpc.ts"
 import { fourStageOverview } from "./tui.fixture.ts"
-import { setupView, activate } from "./view.ts"
+import { setupView, activate, present, statusForeground } from "./view.ts"
 
 const { overview } = Planning.methods
+
+test("plan header follows status without changing title or stage counts", () => {
+  if (process.env.PLANNING_TUI_CHILD) return
+  const plan = fourStageOverview.plan
+  assert.ok(plan)
+  const feedback = {
+    info: { base: {} },
+    warning: { base: {} },
+    success: { base: {} },
+    error: { base: {} },
+  }
+  const text = { base: {}, muted: {}, feedback } as Parameters<typeof statusForeground>[1]
+  for (const [status, expected] of [
+    ["DRAFT", text.muted],
+    ["ACTIVE", feedback.info.base],
+    ["PAUSED", feedback.warning.base],
+    ["COMPLETED", feedback.success.base],
+    ["CANCELLED", feedback.error.base],
+    ["UNKNOWN", text.base],
+  ] as const) {
+    const header = present({ ...plan, status })
+    assert.equal(header.title, "Release checklist")
+    assert.equal(header.progress, `${status} · 2/4 stages`)
+    assert.equal(statusForeground(header.status, text), expected)
+  }
+})
 
 test("overview strips server-only fields while preserving navigation targets", () => {
   const task = {

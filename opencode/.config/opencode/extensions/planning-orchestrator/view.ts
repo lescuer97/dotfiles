@@ -29,7 +29,29 @@ function currentSession(context: Plugin.Context) {
 
 type Plan = NonNullable<ReturnType<typeof Planning.methods.overview.output.parse>["plan"]>
 
-function present(value: Plan) {
+export function statusForeground(status: string, text: Plugin.Context["theme"]["text"]) {
+  switch (status) {
+    case "DRAFT":
+    case "NOT_STARTED":
+      return text.muted
+    case "ACTIVE":
+      return text.feedback.info.base
+    case "PAUSED":
+    case "NEEDS_INTERVENTION":
+      return text.feedback.warning.base
+    case "COMPLETED":
+    case "DONE":
+    case "MERGED":
+      return text.feedback.success.base
+    case "CANCELLED":
+    case "NEEDS_MANUAL_INTERVENTION":
+      return text.feedback.error.base
+    default:
+      return text.base
+  }
+}
+
+export function present(value: Plan) {
   const done = value.stages.filter(
     (stage) => stage.status === "DONE" || stage.status === "MERGED",
   ).length

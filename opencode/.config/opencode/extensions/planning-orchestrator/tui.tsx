@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { MouseButton } from "@opentui/core"
 import { For, Show } from "solid-js"
-import { setupView, activate, type View, type Open } from "./view.ts"
+import { setupView, activate, statusForeground, type View, type Open } from "./view.ts"
 
 function makeEntry(context: Plugin.Context, open: Open) {
   return function Entry(props: { id?: string; root: boolean; text: string }) {
@@ -34,10 +34,10 @@ function sidebar(context: Plugin.Context, { sidebarPlan }: View, open: Open) {
         {(value) => (
           <box flexDirection="column" gap={1}>
             <box>
-              <text>
+              <text fg={statusForeground(value.status, context.theme.text)}>
                 <b>{value.title}</b>
               </text>
-              <text>{value.progress}</text>
+              <text fg={statusForeground(value.status, context.theme.text)}>{value.progress}</text>
             </box>
             <For each={value.stages}>
               {(stage) => (
